@@ -1,0 +1,282 @@
+import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import type { SourceProviderRef, AudioSynthesisParams } from '../db/schema';
+
+export type GorsView =
+  | 'discover'
+  | 'player'
+  | 'artist'
+  | 'album'
+  | 'lyrics'
+  | 'stats'
+  | 'settings';
+
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface TrackDTO {
+  id: number;
+  isrc: string;
+  trackNumber: number;
+  title: string;
+  durationSec: number;
+  lufsIntegrated: number;
+  truePeakDb: number;
+  bpm: number;
+  musicalKey: string;
+  sampleRateHz: number;
+  bitDepth: number;
+  explicit: boolean;
+  sourceProviders: SourceProviderRef[];
+  audioParams: AudioSynthesisParams;
+  album: {
+    id: number;
+    slug: string;
+    title: string;
+    releaseYear: number;
+    coverUrl: string;
+    dominantColor: string;
+    secondaryColor: string;
+    genre: string;
+    label: string;
+    upc: string;
+  };
+  artist: {
+    id: number;
+    slug: string;
+    name: string;
+    bio: string;
+    country: string;
+    imageUrl: string;
+    genres: string[];
+    monthlyListeners: number;
+  };
+}
+
+export interface PlayerState {
+  catalog: TrackDTO[];
+  catalogLoading: boolean;
+  catalogError: string | null;
+  queue: number[];
+  currentTrackId: number | null;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  currentTimeSec: number;
+  durationSec: number;
+  volume: number;
+  muted: boolean;
+  repeatMode: RepeatMode;
+  shuffle: boolean;
+  activeProvider: string;
+  resolutionNotice: string;
+  streamMode: 'hls' | 'direct';
+  offlineTrackIds: number[];
+  eqBandsDb: number[];
+  eqPreset: string;
+  r128Enabled: boolean;
+  targetLufs: number;
+  speed: number;
+  pitchSemitones: number;
+  preservePitch: boolean;
+  crossfadeSec: number;
+  spatialWidth: number;
+  activeView: GorsView;
+  selectedArtistSlug: string | null;
+  selectedAlbumSlug: string | null;
+}
+
+const initialState: PlayerState = {
+  catalog: [],
+  catalogLoading: true,
+  catalogError: null,
+  queue: [],
+  currentTrackId: null,
+  isPlaying: false,
+  isBuffering: false,
+  currentTimeSec: 0,
+  durationSec: 45,
+  volume: 0.85,
+  muted: false,
+  repeatMode: 'all',
+  shuffle: false,
+  activeProvider: 'qobuz',
+  resolutionNotice: 'ISRC verified lossless stream ready',
+  streamMode: 'hls',
+  offlineTrackIds: [],
+  eqBandsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  eqPreset: 'Flat',
+  r128Enabled: true,
+  targetLufs: -14.0,
+  speed: 1.0,
+  pitchSemitones: 0,
+  preservePitch: true,
+  crossfadeSec: 2,
+  spatialWidth: 0.25,
+  activeView: 'discover',
+  selectedArtistSlug: null,
+  selectedAlbumSlug: null,
+};
+
+const playerSlice = createSlice({
+  name: 'player',
+  initialState,
+  reducers: {
+    setCatalog(state, action: PayloadAction<TrackDTO[]>) {
+      state.catalog = action.payload;
+      state.catalogLoading = false;
+      state.catalogError = null;
+      if (state.queue.length === 0 && action.payload.length > 0) {
+        state.queue = action.payload.map((t) => t.id);
+      }
+      if (state.currentTrackId === null && action.payload.length > 0) {
+        state.currentTrackId = action.payload[0].id;
+        state.durationSec = action.payload[0].durationSec;
+      }
+    },
+    setCatalogLoading(state, action: PayloadAction<boolean>) {
+      state.catalogLoading = action.payload;
+    },
+    setCatalogError(state, action: PayloadAction<string | null>) {
+      state.catalogError = action.payload;
+      state.catalogLoading = false;
+    },
+    setCurrentTrack(state, action: PayloadAction<{ trackId: number; autoPlay?: boolean }>) {
+      state.currentTrackId = action.payload.trackId;
+      const found = state.catalog.find((t) => t.id === action.payload.trackId);
+      if (found) {
+        state.durationSec = found.durationSec;
+      }
+      state.currentTimeSec = 0;
+      if (!state.queue.includes(action.payload.trackId)) {
+        state.queue.unshift(action.payload.trackId);
+      }
+      if (action.payload.autoPlay !== undefined) {
+        state.isPlaying = action.payload.autoPlay;
+      }
+    },
+    setQueue(state, action: PayloadAction<number[]>) {
+      state.queue = action.payload;
+    },
+    setIsPlaying(state, action: PayloadAction<boolean>) {
+      state.isPlaying = action.payload;
+    },
+    setIsBuffering(state, action: PayloadAction<boolean>) {
+      state.isBuffering = action.payload;
+    },
+    setPlaybackProgress(state, action: PayloadAction<{ currentTimeSec: number; durationSec?: number }>) {
+      state.currentTimeSec = action.payload.currentTimeSec;
+      if (action.payload.durationSec && Number.isFinite(action.payload.durationSec)) {
+        state.durationSec = action.payload.durationSec;
+      }
+    },
+    setVolume(state, action: PayloadAction<number>) {
+      state.volume = Math.max(0, Math.min(1, action.payload));
+      if (state.volume > 0 && state.muted) state.muted = false;
+    },
+    toggleMute(state) {
+      state.muted = !state.muted;
+    },
+    cycleRepeatMode(state) {
+      state.repeatMode =
+        state.repeatMode === 'off' ? 'all' : state.repeatMode === 'all' ? 'one' : 'off';
+    },
+    toggleShuffle(state) {
+      state.shuffle = !state.shuffle;
+    },
+    setResolutionMeta(
+      state,
+      action: PayloadAction<{ provider: string; notice: string }>
+    ) {
+      state.activeProvider = action.payload.provider;
+      state.resolutionNotice = action.payload.notice;
+    },
+    setStreamMode(state, action: PayloadAction<'hls' | 'direct'>) {
+      state.streamMode = action.payload;
+    },
+    setOfflineTrackIds(state, action: PayloadAction<number[]>) {
+      state.offlineTrackIds = action.payload;
+    },
+    addOfflineTrackId(state, action: PayloadAction<number>) {
+      if (!state.offlineTrackIds.includes(action.payload)) {
+        state.offlineTrackIds.push(action.payload);
+      }
+    },
+    removeOfflineTrackId(state, action: PayloadAction<number>) {
+      state.offlineTrackIds = state.offlineTrackIds.filter((id) => id !== action.payload);
+    },
+    setEqBand(state, action: PayloadAction<{ index: number; db: number }>) {
+      const next = [...state.eqBandsDb];
+      next[action.payload.index] = Math.max(-12, Math.min(12, action.payload.db));
+      state.eqBandsDb = next;
+      state.eqPreset = 'Custom';
+    },
+    applyEqPreset(state, action: PayloadAction<{ name: string; bands: number[] }>) {
+      state.eqPreset = action.payload.name;
+      state.eqBandsDb = [...action.payload.bands];
+    },
+    setR128Enabled(state, action: PayloadAction<boolean>) {
+      state.r128Enabled = action.payload;
+    },
+    setTargetLufs(state, action: PayloadAction<number>) {
+      state.targetLufs = Math.max(-23, Math.min(-9, action.payload));
+    },
+    setSpeed(state, action: PayloadAction<number>) {
+      state.speed = Math.max(0.5, Math.min(2.0, action.payload));
+    },
+    setPitchSemitones(state, action: PayloadAction<number>) {
+      state.pitchSemitones = Math.max(-12, Math.min(12, action.payload));
+    },
+    setPreservePitch(state, action: PayloadAction<boolean>) {
+      state.preservePitch = action.payload;
+    },
+    setCrossfadeSec(state, action: PayloadAction<number>) {
+      state.crossfadeSec = Math.max(0, Math.min(12, action.payload));
+    },
+    setSpatialWidth(state, action: PayloadAction<number>) {
+      state.spatialWidth = Math.max(0, Math.min(1, action.payload));
+    },
+    navigateView(state, action: PayloadAction<GorsView>) {
+      state.activeView = action.payload;
+    },
+    openArtistView(state, action: PayloadAction<string>) {
+      state.selectedArtistSlug = action.payload;
+      state.activeView = 'artist';
+    },
+    openAlbumView(state, action: PayloadAction<string>) {
+      state.selectedAlbumSlug = action.payload;
+      state.activeView = 'album';
+    },
+  },
+});
+
+export const {
+  setCatalog,
+  setCatalogLoading,
+  setCatalogError,
+  setCurrentTrack,
+  setQueue,
+  setIsPlaying,
+  setIsBuffering,
+  setPlaybackProgress,
+  setVolume,
+  toggleMute,
+  cycleRepeatMode,
+  toggleShuffle,
+  setResolutionMeta,
+  setStreamMode,
+  setOfflineTrackIds,
+  addOfflineTrackId,
+  removeOfflineTrackId,
+  setEqBand,
+  applyEqPreset,
+  setR128Enabled,
+  setTargetLufs,
+  setSpeed,
+  setPitchSemitones,
+  setPreservePitch,
+  setCrossfadeSec,
+  setSpatialWidth,
+  navigateView,
+  openArtistView,
+  openAlbumView,
+} = playerSlice.actions;
+
+export default playerSlice.reducer;

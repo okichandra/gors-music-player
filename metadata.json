@@ -1,0 +1,8 @@
+{
+  "name": "GORS",
+  "description": "GORS is a distraction-free, ad-free standalone web music player with EBU R128 loudness normalization, synced lyrics, ISRC cross-source resolution, and adaptive dark theming.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
