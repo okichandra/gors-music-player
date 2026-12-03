@@ -1,15 +1,17 @@
 import React, { useRef, useState } from 'react';
 import {
+  Compass,
   Disc,
   ListMusic,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Search,
   Upload,
 } from 'lucide-react';
 import { gorsFetch } from '../lib/apiClient';
 import { navigateView } from '../store/playerSlice';
-import { useAppDispatch } from '../store/store';
+import { useAppDispatch, useAppSelector } from '../store/store';
 import type { PlaylistDTO } from './DiscoverView';
 
 interface SidebarProps {
@@ -34,6 +36,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
 }) => {
   const dispatch = useAppDispatch();
+  const activeView = useAppSelector((s) => s.player.activeView);
   const [newPlaylistTitle, setNewPlaylistTitle] = useState('');
   const [playlistFeedback, setPlaylistFeedback] = useState<string | null>(null);
 
@@ -161,6 +164,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
+        {/* Primary View Navigation (Discover & Search Tab) */}
+        <nav aria-label="Primary library navigation" className="space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              onSelectPlaylist(null);
+              dispatch(navigateView('discover'));
+              onCloseMobile();
+            }}
+            aria-label="Discover"
+            title="Discover"
+            className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+              isCollapsed ? 'justify-center' : 'justify-start'
+            } ${
+              activeView === 'discover'
+                ? 'bg-white/[0.06] text-[#F1F3F5]'
+                : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
+            }`}
+          >
+            <Compass
+              className="h-4 w-4 shrink-0"
+              style={
+                activeView === 'discover'
+                  ? { color: 'var(--gors-accent)' }
+                  : undefined
+              }
+              aria-hidden="true"
+            />
+            {!isCollapsed && <span className="truncate">Discover</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              dispatch(navigateView('search'));
+              onCloseMobile();
+            }}
+            aria-label="Search Tab"
+            title="Search YouTube Music"
+            className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+              isCollapsed ? 'justify-center' : 'justify-start'
+            } ${
+              activeView === 'search'
+                ? 'bg-white/[0.06] text-[#F1F3F5]'
+                : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
+            }`}
+          >
+            <Search
+              className="h-4 w-4 shrink-0"
+              style={
+                activeView === 'search'
+                  ? { color: 'var(--gors-accent)' }
+                  : undefined
+              }
+              aria-hidden="true"
+            />
+            {!isCollapsed && <span className="truncate">Search</span>}
+          </button>
+        </nav>
+
         {/* Playlists Section */}
         <div className="space-y-1">
           {!isCollapsed && (
@@ -175,12 +238,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => handleSelectPlaylist(null)}
-            aria-label="All Catalog Tracks"
-            title="All Catalog Tracks"
+            aria-label="YouTube Charts"
+            title="YouTube Charts"
             className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
               isCollapsed ? 'justify-center' : 'justify-start'
             } ${
-              selectedPlaylistId === null
+              selectedPlaylistId === null && activeView === 'discover'
                 ? 'bg-white/[0.06] text-[#F1F3F5]'
                 : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
             }`}
@@ -188,13 +251,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Disc
               className="h-4 w-4 shrink-0"
               style={
-                selectedPlaylistId === null
+                selectedPlaylistId === null && activeView === 'discover'
                   ? { color: 'var(--gors-accent)' }
                   : undefined
               }
               aria-hidden="true"
             />
-            {!isCollapsed && <span className="truncate">All Catalog</span>}
+            {!isCollapsed && <span className="truncate">YouTube Charts</span>}
           </button>
 
           {playlists.map((pl) => {

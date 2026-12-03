@@ -1,19 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Lenis from 'lenis';
 import { AnimatePresence, motion } from 'motion/react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { auth, googleAuthProvider } from './lib/firebase';
-import { gorsFetch } from './lib/apiClient';
+import { gorsFetch, setLocalAuthToken } from './lib/apiClient';
 import { usePlaybackController } from './hooks/usePlaybackController';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { PersistentPlayerBar } from './components/PersistentPlayerBar';
 import { DiscoverView, type PlaylistDTO } from './components/DiscoverView';
+import { SearchView } from './components/SearchView';
 import { StandalonePlayerView } from './components/StandalonePlayerView';
 import { LyricsView } from './components/LyricsView';
 import { AlbumView, ArtistView } from './components/ArtistAndAlbumViews';
 import { StatsAndSyncView } from './components/StatsAndSyncView';
 import { SettingsView } from './components/SettingsView';
+import { AuthModal, type AuthUserDTO } from './components/AuthModal';
+import { HiddenYouTubePlayer } from './components/HiddenYouTubePlayer';
 import {
   setCatalog,
   setCatalogError,
@@ -43,6 +44,7 @@ export default function App() {
 
   const {
     currentTrack,
+    playTrack,
     playTrackById,
     togglePlayPause,
     playNext,
@@ -52,6 +54,8 @@ export default function App() {
   } = usePlaybackController();
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [userDisplayName, setUserDisplayName] = useState<string | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [playlists, setPlaylists] = useState<PlaylistDTO[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -79,7 +83,7 @@ export default function App() {
     }
   }, [dispatch]);
 
-  // Initial catalog, playlists & preferences fetch
+  // Initial catalog, local auth session hydration, playlists & preferences fetch
   useEffect(() => {
     let mounted = true;
     dispatch(setCatalogLoading(true));
@@ -95,32 +99,29 @@ export default function App() {
         }
       });
 
-    void loadPlaylists();
-    void loadPreferences();
+    gorsFetch<{ user: AuthUserDTO | null }>('/api/auth/me')
+      .then((res) => {
+        if (!mounted) return;
+        if (res.user) {
+          setUserEmail(res.user.email);
+          setUserDisplayName(res.user.displayName);
+        } else {
+          setUserEmail(null);
+          setUserDisplayName(null);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) {
+          void loadPlaylists();
+          void loadPreferences();
+        }
+      });
 
     return () => {
       mounted = false;
     };
   }, [dispatch, loadPlaylists, loadPreferences]);
-
-  // Firebase Auth listener
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setUserEmail(user.email || user.displayName || 'Listener');
-        try {
-          await gorsFetch('/api/auth/sync', { method: 'POST' });
-          void loadPlaylists();
-          void loadPreferences();
-        } catch {
-          // User sync best-effort
-        }
-      } else {
-        setUserEmail(null);
-      }
-    });
-    return () => unsub();
-  }, [loadPlaylists, loadPreferences]);
 
   // Album-art powered dynamic accent color
   useEffect(() => {
@@ -159,19 +160,29 @@ export default function App() {
     };
   }, [custom.lenisSmoothScroll, custom.lenisLerp]);
 
-  const handleSignIn = async () => {
+  const handleAuthenticated = (user: AuthUserDTO) => {
     setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleAuthProvider);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Sign-in was cancelled or blocked.'
-      );
-    }
+    setUserEmail(user.email);
+    setUserDisplayName(user.displayName);
+    setSelectedPlaylistId(null);
+    void loadPlaylists();
+    void loadPreferences();
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    setAuthError(null);
+    try {
+      await gorsFetch('/api/auth/logout', { method: 'POST' });
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Logout failed');
+    } finally {
+      setLocalAuthToken(null);
+      setUserEmail(null);
+      setUserDisplayName(null);
+      setSelectedPlaylistId(null);
+      void loadPlaylists();
+      void loadPreferences();
+    }
   };
 
   const motionDuration =
@@ -185,9 +196,10 @@ export default function App() {
     <div className="min-h-screen bg-[#0B0D10] text-[#F1F3F5] pb-32 md:pb-24">
       <TopBar
         userEmail={userEmail}
+        userDisplayName={userDisplayName}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        onSignIn={() => void handleSignIn()}
+        onSignIn={() => setAuthModalOpen(true)}
         onSignOut={() => void handleSignOut()}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
@@ -234,11 +246,22 @@ export default function App() {
                   selectedPlaylistId={selectedPlaylistId}
                   onClearPlaylistFilter={() => setSelectedPlaylistId(null)}
                   onRefreshPlaylists={() => void loadPlaylists()}
-                  onPlayTrack={(id) => void playTrackById(id)}
+                  onPlayTrack={(track) => void playTrack(track)}
                   onTogglePlay={() => void togglePlayPause()}
                   onToggleOffline={(id) => void toggleOfflineDownload(id)}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
+                />
+              )}
+
+              {activeView === 'search' && (
+                <SearchView
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  onPlayTrack={(track) => void playTrack(track)}
+                  onTogglePlay={() => void togglePlayPause()}
+                  playlists={playlists}
+                  onRefreshPlaylists={() => void loadPlaylists()}
                 />
               )}
 
@@ -281,6 +304,17 @@ export default function App() {
           </AnimatePresence>
         </main>
       </div>
+
+      <HiddenYouTubePlayer
+        currentTrack={currentTrack}
+        onEnded={() => void playNext()}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={handleAuthenticated}
+      />
 
       <PersistentPlayerBar
         currentTrack={currentTrack}

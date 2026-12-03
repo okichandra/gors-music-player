@@ -17,6 +17,7 @@ import { useAppDispatch, useAppSelector } from '../store/store';
 
 interface TopBarProps {
   userEmail: string | null;
+  userDisplayName?: string | null;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onSignIn: () => void;
@@ -26,6 +27,7 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   userEmail,
+  userDisplayName,
   searchQuery,
   onSearchChange,
   onSignIn,
@@ -39,25 +41,29 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Global Ctrl+K / Cmd+K shortcut to focus middle search bar
+  // Global Ctrl+K / Cmd+K shortcut to focus middle search bar and open Search tab
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        dispatch(navigateView('search'));
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [dispatch]);
 
   const handleSearchInput = (val: string) => {
     onSearchChange(val);
-    if (activeView !== 'discover') {
-      dispatch(navigateView('discover'));
+    if (activeView !== 'search') {
+      dispatch(navigateView('search'));
     }
   };
+
+  const userLabel =
+    userDisplayName?.trim() || (userEmail ? userEmail.split('@')[0] : '');
 
   return (
     <>
@@ -82,7 +88,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           </div>
 
-          {/* Middle: Centered Search Bar (Ctrl+K) */}
+          {/* Middle: Centered Search Bar (Ctrl+K) routes to Search tab */}
           <div className="flex-1 min-w-0 max-w-xl">
             <div className="relative">
               <Search
@@ -91,11 +97,16 @@ export const TopBar: React.FC<TopBarProps> = ({
               />
               <input
                 ref={searchInputRef}
-                type="search"
-                aria-label="Search music catalog (Ctrl+K)"
+                type="text"
+                aria-label="Search songs or artists (Ctrl+K)"
                 value={searchQuery}
+                onFocus={() => {
+                  if (activeView !== 'search') {
+                    dispatch(navigateView('search'));
+                  }
+                }}
                 onChange={(e) => handleSearchInput(e.target.value)}
-                placeholder="Search tracks, artists, albums, ISRC..."
+                placeholder="Search songs or artists via YouTube..."
                 className="w-full rounded-lg border border-white/[0.09] bg-white/[0.03] py-2 pl-9 pr-3 sm:pr-16 text-sm text-[#F1F3F5] placeholder:text-[#939BA6]/70 focus:outline-none focus:border-white/25"
               />
               <kbd className="pointer-events-none hidden sm:inline-block absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono-tabular text-[#939BA6]">
@@ -104,7 +115,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           </div>
 
-          {/* Right: Stats Icon, Settings Icon, Install (if applicable), Sign in */}
+          {/* Right: Stats Icon, Settings Icon, Install (if applicable), Sign in / Logout */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {!isOnline && (
               <span
@@ -114,6 +125,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() =>
+                dispatch(navigateView(activeView === 'search' ? 'discover' : 'search'))
+              }
+              aria-label="Open search view"
+              title="Search"
+              className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#939BA6] hover:bg-white/[0.04] hover:text-[#F1F3F5] transition-colors"
+              style={activeView === 'search' ? { color: 'var(--gors-accent)' } : undefined}
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+            </button>
 
             <button
               type="button"
@@ -169,11 +193,13 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="button"
                 onClick={onSignOut}
-                title={`Signed in as ${userEmail}`}
+                aria-label={`Sign out ${userEmail}`}
+                title={`Signed in as ${userEmail} — Click to logout`}
+                data-testid="topbar-logout-button"
                 className="inline-flex items-center gap-2 rounded-lg border border-white/10 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04] whitespace-nowrap shrink-0"
               >
-                <span className="max-w-[90px] truncate hidden sm:inline">
-                  {userEmail.split('@')[0]}
+                <span className="max-w-[110px] truncate hidden sm:inline">
+                  {userLabel}
                 </span>
                 <LogOut className="h-3.5 w-3.5 text-[#939BA6]" aria-hidden="true" />
               </button>
@@ -181,6 +207,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="button"
                 onClick={onSignIn}
+                data-testid="topbar-signin-button"
                 className="inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-[#0B0D10] transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
                 style={{ backgroundColor: 'var(--gors-accent)' }}
               >
@@ -192,10 +219,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </header>
 
-      {/* Mobile bottom bar (Discover, Playlists Drawer, Stats, Settings) */}
+      {/* Mobile bottom bar (Discover, Search, Playlists Drawer, Stats, Settings) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-4 border-t border-white/[0.07] bg-[#0B0D10]/95 backdrop-blur-md md:hidden"
+        className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-5 border-t border-white/[0.07] bg-[#0B0D10]/95 backdrop-blur-md md:hidden"
       >
         <button
           type="button"
@@ -209,6 +236,20 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Compass className="h-4 w-4" aria-hidden="true" />
           <span>Discover</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => dispatch(navigateView('search'))}
+          className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 py-1 text-[11px] font-medium"
+          style={
+            activeView === 'search'
+              ? { color: 'var(--gors-accent)' }
+              : { color: '#939BA6' }
+          }
+        >
+          <Search className="h-4 w-4" aria-hidden="true" />
+          <span>Search</span>
         </button>
 
         <button

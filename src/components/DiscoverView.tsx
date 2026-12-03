@@ -1,23 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Download,
-  Globe,
   ListPlus,
   Pause,
   Play,
+  RefreshCw,
+  Search,
+  Settings,
 } from 'lucide-react';
 import { formatTimecode } from '../core/audioMath';
-import { STUDIO_HERO_IMAGE } from '../data/catalogSeed';
+import { youtubeItemToTrackDTO } from '../core/youtubeTrack';
 import { gorsFetch } from '../lib/apiClient';
+import type { YouTubeSearchResponse } from '../server/youtubeDataApi';
 import {
-  openAlbumView,
-  openArtistView,
+  navigateView,
   setQueue,
+  upsertExternalTrack,
   type TrackDTO,
 } from '../store/playerSlice';
 import { useAppDispatch, useAppSelector } from '../store/store';
-import type { ExternalProviderTrack } from '../server/pythonBridge';
 
 export interface PlaylistDTO {
   id: number;
@@ -33,7 +35,7 @@ interface DiscoverViewProps {
   selectedPlaylistId: number | null;
   onClearPlaylistFilter: () => void;
   onRefreshPlaylists: () => void;
-  onPlayTrack: (trackId: number) => void;
+  onPlayTrack: (track: TrackDTO) => void;
   onTogglePlay: () => void;
   onToggleOffline: (trackId: number) => void;
   searchQuery: string;
@@ -54,308 +56,255 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const dispatch = useAppDispatch();
   const {
     catalog,
-    catalogLoading,
-    catalogError,
     currentTrackId,
     isPlaying,
     offlineTrackIds,
   } = useAppSelector((s) => s.player);
   const compactDensity = useAppSelector((s) => s.customization.compactDensity);
 
+  const [discoverTracks, setDiscoverTracks] = useState<TrackDTO[]>([]);
+  const [discoverLoading, setDiscoverLoading] = useState(true);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [apiKeyConfigured, setApiKeyConfigured] = useState(true);
   const [playlistFeedback, setPlaylistFeedback] = useState<string | null>(null);
-  const [providerResults, setProviderResults] = useState<ExternalProviderTrack[]>([]);
-  const [providerNotice, setProviderNotice] = useState<string | null>(null);
-  const [searchingProviders, setSearchingProviders] = useState(false);
 
-  const albums = useMemo(() => {
-    const map = new Map<string, TrackDTO['album'] & { artistName: string; artistSlug: string }>();
-    for (const track of catalog) {
-      if (!map.has(track.album.slug)) {
-        map.set(track.album.slug, {
-          ...track.album,
-          artistName: track.artist.name,
-          artistSlug: track.artist.slug,
-        });
+  const loadYouTubeDiscover = useCallback(async () => {
+    setDiscoverLoading(true);
+    setDiscoverError(null);
+    try {
+      const res = await gorsFetch<YouTubeSearchResponse>('/api/youtube/discover?maxResults=12');
+      setApiKeyConfigured(res.apiKeyConfigured);
+      if (res.error) {
+        setDiscoverError(res.error);
+        setDiscoverTracks([]);
+      } else {
+        setDiscoverTracks(res.items.map((item) => youtubeItemToTrackDTO(item)));
       }
+    } catch (err) {
+      setDiscoverError(
+        err instanceof Error ? err.message : 'Failed to load YouTube Music tracks'
+      );
+      setDiscoverTracks([]);
+    } finally {
+      setDiscoverLoading(false);
     }
-    return Array.from(map.values());
-  }, [catalog]);
+  }, []);
 
-  const filteredTracks = useMemo(() => {
-    let base = catalog;
-    if (selectedPlaylistId !== null) {
-      const pl = playlists.find((p) => p.id === selectedPlaylistId);
-      if (pl) {
-        base = pl.trackIds
-          .map((id) => catalog.find((t) => t.id === id))
-          .filter((t): t is TrackDTO => Boolean(t));
-      }
+  useEffect(() => {
+    void loadYouTubeDiscover();
+  }, [loadYouTubeDiscover]);
+
+  const activePlaylist = useMemo(
+    () =>
+      selectedPlaylistId !== null
+        ? playlists.find((p) => p.id === selectedPlaylistId) ?? null
+        : null,
+    [playlists, selectedPlaylistId]
+  );
+
+  const displayedTracks = useMemo(() => {
+    let base: TrackDTO[];
+    if (activePlaylist) {
+      base = activePlaylist.trackIds
+        .map((id) => catalog.find((t) => t.id === id))
+        .filter((t): t is TrackDTO => Boolean(t));
+    } else {
+      base = discoverTracks;
     }
+
     if (!searchQuery.trim()) return base;
     const q = searchQuery.trim().toLowerCase();
     return base.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.artist.name.toLowerCase().includes(q) ||
-        t.album.title.toLowerCase().includes(q) ||
-        t.isrc.toLowerCase().includes(q) ||
-        t.album.genre.toLowerCase().includes(q)
+        t.album.title.toLowerCase().includes(q)
     );
-  }, [catalog, playlists, selectedPlaylistId, searchQuery]);
+  }, [activePlaylist, catalog, discoverTracks, searchQuery]);
 
   const handlePlayAll = () => {
-    if (!filteredTracks.length) return;
-    dispatch(setQueue(filteredTracks.map((t) => t.id)));
-    onPlayTrack(filteredTracks[0].id);
+    if (!displayedTracks.length) return;
+    for (const tr of displayedTracks) {
+      dispatch(upsertExternalTrack(tr));
+    }
+    dispatch(setQueue(displayedTracks.map((t) => t.id)));
+    onPlayTrack(displayedTracks[0]);
   };
 
-  const handleAddToActivePlaylist = async (trackId: number) => {
+  const handleAddToActivePlaylist = async (track: TrackDTO) => {
     const target = playlists[0];
-    if (!target) return;
+    if (!target) {
+      setPlaylistFeedback('Create a playlist in the sidebar first.');
+      window.setTimeout(() => setPlaylistFeedback(null), 2200);
+      return;
+    }
     try {
+      let persistedId = track.id;
+      if (track.youtubeVideoId) {
+        const res = await gorsFetch<{ trackId: number }>('/api/youtube/track', {
+          method: 'POST',
+          body: JSON.stringify({
+            videoId: track.youtubeVideoId,
+            title: track.title,
+            artistName: track.artist.name,
+            channelTitle: track.youtubeChannelTitle || track.album.title,
+            thumbnailUrl: track.album.coverUrl,
+            durationSec: track.durationSec,
+          }),
+        });
+        persistedId = res.trackId;
+      }
       await gorsFetch(`/api/playlists/${target.id}/tracks`, {
         method: 'POST',
-        body: JSON.stringify({ trackId }),
+        body: JSON.stringify({ trackId: persistedId }),
       });
-      setPlaylistFeedback(`Added to ${target.title}`);
-      window.setTimeout(() => setPlaylistFeedback(null), 2000);
+      setPlaylistFeedback(`Added "${track.title}" to ${target.title}`);
+      window.setTimeout(() => setPlaylistFeedback(null), 2200);
       onRefreshPlaylists();
     } catch (err) {
       setPlaylistFeedback(err instanceof Error ? err.message : 'Failed to add track');
     }
   };
 
-  const handleSearchProviders = async () => {
-    if (!searchQuery.trim()) return;
-    setSearchingProviders(true);
-    setProviderNotice(null);
-    try {
-      const res = await gorsFetch<{
-        tracks: ExternalProviderTrack[];
-        errors: Record<string, string>;
-      }>(`/api/providers/search?q=${encodeURIComponent(searchQuery.trim())}&source=all`);
-      setProviderResults(res.tracks);
-      if (res.tracks.length === 0) {
-        const errMessages = Object.entries(res.errors || {})
-          .map(([k, v]) => `${k}: ${v}`)
-          .join(' · ');
-        setProviderNotice(
-          errMessages || 'No external tracks returned.'
-        );
-      }
-    } catch (err) {
-      setProviderNotice(err instanceof Error ? err.message : 'Provider search failed');
-    } finally {
-      setSearchingProviders(false);
-    }
-  };
-
   return (
-    <div className="mx-auto max-w-6xl space-y-10 px-4 py-7 sm:px-8">
-      {/* Calm blended listening banner (no shadow, blends cleanly with #0B0D10) */}
-      <section className="overflow-hidden rounded-xl border border-white/[0.07]">
-        <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
-          <div className="flex flex-col justify-between p-6 sm:p-8 lg:col-span-6">
+    <div className="mx-auto max-w-6xl space-y-8 px-4 py-7 sm:px-8">
+      <section aria-labelledby="discover-heading">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] pb-4">
+          <div className="flex flex-wrap items-center gap-4">
             <div>
-              <p className="text-xs text-[#939BA6]">
-                Standalone Lossless Deck · EBU R128 Normalized
-              </p>
-              <h1 className="mt-2.5 font-display text-3xl font-semibold tracking-tight text-[#F1F3F5]">
-                Private, uninterrupted listening
+              <h1 id="discover-heading" className="font-display text-2xl font-semibold text-[#F1F3F5]">
+                {activePlaylist ? activePlaylist.title : 'Discover'}
               </h1>
-              <p className="mt-2.5 max-w-prose text-sm leading-relaxed text-[#939BA6]">
-                Stream reference recordings with ISRC cross-source fallback, adaptive bitrate delivery, and offline cache storage.
+              <p className="mt-1 text-xs text-[#939BA6]">
+                {activePlaylist
+                  ? `${activePlaylist.sourceService.toUpperCase()} saved playlist`
+                  : 'Music charts and audio streams powered directly by YouTube Data API'}
               </p>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={handlePlayAll}
-                disabled={filteredTracks.length === 0}
-                className="inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-[#0B0D10] transition-opacity hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
-                style={{ backgroundColor: 'var(--gors-accent)' }}
-              >
-                <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                Play Reference Queue
-              </button>
-
-              {searchQuery.trim() && (
-                <button
-                  type="button"
-                  onClick={() => void handleSearchProviders()}
-                  disabled={searchingProviders}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/12 px-4 py-2.5 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04]"
-                >
-                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                  {searchingProviders
-                    ? 'Querying spotapi & ytmusicapi...'
-                    : 'Search Spotify & YT Music'}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="relative min-h-[200px] lg:col-span-6">
-            <img
-              src={STUDIO_HERO_IMAGE}
-              alt="Quiet architectural listening room with turntable and brushed aluminum amplifier"
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-r from-[#0B0D10] via-[#0B0D10]/30 to-transparent hidden lg:block"
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* External Provider Search Results (spotapi + ytmusicapi) */}
-      {(providerResults.length > 0 || providerNotice) && (
-        <section className="space-y-3 border-b border-white/[0.07] pb-6">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
-              External Provider Results
-            </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setProviderResults([]);
-                setProviderNotice(null);
-              }}
-              className="text-xs text-[#939BA6] hover:text-[#F1F3F5]"
-            >
-              Dismiss
-            </button>
-          </div>
-          {providerNotice && (
-            <p className="text-xs text-[#939BA6]">{providerNotice}</p>
-          )}
-          {providerResults.length > 0 && (
-            <div className="divide-y divide-white/[0.06]">
-              {providerResults.map((item, i) => (
-                <div
-                  key={`${item.provider}-${item.externalId}-${i}`}
-                  className="flex items-center justify-between py-2.5 text-xs"
-                >
-                  <div>
-                    <p className="font-medium text-[#F1F3F5]">{item.title}</p>
-                    <p className="text-[#939BA6]">
-                      {item.artistName} · {item.albumTitle} · {item.provider}
-                    </p>
-                  </div>
-                  <span className="font-mono-tabular text-[#939BA6]">
-                    {formatTimecode(item.durationSec)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Reference Albums — blended directly into main #0B0D10 background, zero shadows */}
-      <section aria-labelledby="albums-heading">
-        <div className="flex items-baseline justify-between border-b border-white/[0.07] pb-3">
-          <h2 id="albums-heading" className="font-display text-lg font-semibold text-[#F1F3F5]">
-            Reference Albums
-          </h2>
-          <span className="text-xs font-mono-tabular text-[#939BA6]">
-            {albums.length} Releases
-          </span>
-        </div>
-
-        <div className="mt-5 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
-          {albums.map((album) => (
-            <button
-              key={album.slug}
-              type="button"
-              onClick={() => dispatch(openAlbumView(album.slug))}
-              className="group text-left rounded-lg p-2 transition-colors hover:bg-white/[0.03]"
-            >
-              <div className="aspect-square w-full overflow-hidden rounded-lg">
-                <img
-                  src={album.coverUrl}
-                  alt={`${album.title} album cover`}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                />
-              </div>
-              <div className="mt-3">
-                <p className="truncate text-sm font-semibold text-[#F1F3F5]">{album.title}</p>
-                <p className="mt-0.5 truncate text-xs text-[#939BA6]">
-                  {album.artistName} · <span className="font-mono-tabular">{album.releaseYear}</span>
-                </p>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Catalog Track Table */}
-      <section aria-labelledby="tracks-heading">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] pb-3">
-          <div className="flex items-center gap-4">
-            <h2 id="tracks-heading" className="font-display text-lg font-semibold text-[#F1F3F5]">
-              {selectedPlaylistId !== null
-                ? playlists.find((p) => p.id === selectedPlaylistId)?.title || 'Playlist'
-                : 'Catalog Tracks'}
-            </h2>
             {selectedPlaylistId !== null && (
               <button
                 type="button"
                 onClick={onClearPlaylistFilter}
                 className="text-xs font-medium text-[#939BA6] hover:text-[#F1F3F5] underline underline-offset-4"
               >
-                Show all
+                Back to YouTube Charts
               </button>
             )}
             {playlistFeedback && (
-              <span className="text-xs text-[#939BA6]">{playlistFeedback}</span>
+              <span className="text-xs text-[#F1F3F5]">{playlistFeedback}</span>
             )}
           </div>
-          <span className="text-xs font-mono-tabular text-[#939BA6]">
-            {filteredTracks.length} Tracks
-          </span>
+
+          <div className="flex items-center gap-3">
+            {selectedPlaylistId === null && (
+              <button
+                type="button"
+                onClick={() => void loadYouTubeDiscover()}
+                aria-label="Refresh YouTube Music charts"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#14181F] px-3 py-1.5 text-xs font-medium text-[#F1F3F5] hover:bg-[#1B2029]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Refresh
+              </button>
+            )}
+
+            <span className="text-xs font-mono-tabular text-[#939BA6]">
+              {displayedTracks.length} Tracks
+            </span>
+
+            <button
+              type="button"
+              onClick={handlePlayAll}
+              disabled={displayedTracks.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-[#0B0D10] transition-opacity hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
+              style={{ backgroundColor: 'var(--gors-accent)' }}
+            >
+              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              Play Queue
+            </button>
+          </div>
         </div>
 
-        {catalogLoading ? (
+        {discoverLoading && selectedPlaylistId === null ? (
           <div className="mt-4 space-y-2">
-            {[1, 2, 3, 4].map((n) => (
+            {[1, 2, 3, 4, 5].map((n) => (
               <div
                 key={n}
-                className="h-12 rounded-lg bg-white/[0.03] animate-pulse"
+                className="h-14 rounded-lg bg-white/[0.03] animate-pulse"
               />
             ))}
           </div>
-        ) : catalogError ? (
-          <div className="mt-4 rounded-lg border border-red-500/30 p-4 text-sm text-red-300">
-            {catalogError}
+        ) : !activePlaylist && (!apiKeyConfigured || discoverError) ? (
+          <div
+            data-testid="discover-youtube-empty"
+            className="mt-6 rounded-xl border border-white/[0.08] bg-[#14181F]/60 p-8 text-center space-y-4"
+          >
+            <div className="space-y-1.5 max-w-lg mx-auto">
+              <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
+                {apiKeyConfigured
+                  ? 'Unable to load YouTube Music charts'
+                  : 'YouTube Data API Key Required'}
+              </h2>
+              <p className="text-xs leading-relaxed text-[#939BA6]">
+                {discoverError ||
+                  'GORS streams exclusively from YouTube Data API v3 with no dummy catalog. Set YOUTUBE_API_KEY in your server .env file to populate trending tracks and search.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => dispatch(navigateView('search'))}
+                className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-[#0B0D10]"
+                style={{ backgroundColor: 'var(--gors-accent)' }}
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                Open Search
+              </button>
+              <button
+                type="button"
+                onClick={() => dispatch(navigateView('settings'))}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#0B0D10] px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04]"
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                Engine Settings
+              </button>
+            </div>
           </div>
-        ) : filteredTracks.length === 0 ? (
-          <div className="mt-4 rounded-lg border border-white/[0.07] p-8 text-center">
-            <p className="text-sm text-[#939BA6]">No matching recordings found.</p>
-            <button
-              type="button"
-              onClick={() => {
-                onSearchChange('');
-                onClearPlaylistFilter();
-              }}
-              className="mt-3 rounded-lg border border-white/12 px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04]"
-            >
-              Reset Filter
-            </button>
+        ) : displayedTracks.length === 0 ? (
+          <div className="mt-6 rounded-xl border border-white/[0.07] p-8 text-center space-y-3">
+            <p className="text-sm text-[#939BA6]">
+              {activePlaylist
+                ? 'This playlist has no tracks yet. Save songs from Search to build your playlist.'
+                : 'No matching tracks found.'}
+            </p>
+            <div className="flex items-center justify-center gap-2">
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  className="rounded-lg border border-white/12 px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04]"
+                >
+                  Clear Filter
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => dispatch(navigateView('search'))}
+                className="rounded-lg border border-white/12 px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04]"
+              >
+                Search YouTube
+              </button>
+            </div>
           </div>
         ) : (
-          <div className="mt-2 divide-y divide-white/[0.05] border-b border-white/[0.05]">
-            {filteredTracks.map((track, idx) => {
+          <div className="mt-3 divide-y divide-white/[0.05] border-b border-white/[0.05]">
+            {displayedTracks.map((track, idx) => {
               const isActive = currentTrackId === track.id;
               const isOffline = offlineTrackIds.includes(track.id);
               return (
                 <div
-                  key={track.id}
+                  key={`${track.id}-${track.youtubeVideoId || idx}`}
                   className={`flex items-center justify-between gap-3 px-2 transition-colors hover:bg-white/[0.03] ${
                     compactDensity ? 'py-2' : 'py-3'
                   }`}
@@ -364,7 +313,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        isActive ? onTogglePlay() : onPlayTrack(track.id)
+                        isActive ? onTogglePlay() : onPlayTrack(track)
                       }
                       aria-label={
                         isActive && isPlaying
@@ -391,71 +340,58 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
                     <img
                       src={track.album.coverUrl}
-                      alt={track.album.title}
+                      alt={track.title}
                       referrerPolicy="no-referrer"
-                      className="h-10 w-10 shrink-0 rounded-md object-cover"
+                      className="h-10 w-10 shrink-0 rounded-md object-cover border border-white/10"
                     />
 
                     <div className="min-w-0">
-                      <p
-                        className="truncate text-sm font-medium"
+                      <button
+                        type="button"
+                        onClick={() => (isActive ? onTogglePlay() : onPlayTrack(track))}
+                        className="block max-w-full truncate text-left text-sm font-medium hover:underline"
                         style={isActive ? { color: 'var(--gors-accent)' } : { color: '#F1F3F5' }}
                       >
                         {track.title}
+                      </button>
+                      <p className="truncate text-xs text-[#939BA6]">
+                        {track.artist.name} · {track.album.title}
                       </p>
-                      <div className="flex items-center gap-1.5 text-xs text-[#939BA6] truncate">
-                        <button
-                          type="button"
-                          onClick={() => dispatch(openArtistView(track.artist.slug))}
-                          className="hover:text-[#F1F3F5] truncate"
-                        >
-                          {track.artist.name}
-                        </button>
-                        <span aria-hidden="true">·</span>
-                        <button
-                          type="button"
-                          onClick={() => dispatch(openAlbumView(track.album.slug))}
-                          className="hover:text-[#F1F3F5] truncate"
-                        >
-                          {track.album.title}
-                        </button>
-                      </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-4 shrink-0">
                     <span className="hidden md:inline text-xs font-mono-tabular text-[#939BA6]">
-                      {track.isrc}
-                    </span>
-                    <span className="hidden lg:inline text-xs font-mono-tabular text-[#939BA6]">
-                      {track.lufsIntegrated.toFixed(1)} LUFS
+                      {track.youtubeVideoId ? `YT:${track.youtubeVideoId}` : track.isrc}
                     </span>
                     <span className="text-xs font-mono-tabular text-[#939BA6] w-10 text-right">
                       {formatTimecode(track.durationSec)}
                     </span>
 
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onToggleOffline(track.id)}
-                        aria-label={
-                          isOffline
-                            ? `Remove offline copy of ${track.title}`
-                            : `Save ${track.title} offline`
-                        }
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#939BA6] hover:text-[#F1F3F5] hover:bg-white/[0.04]"
-                        style={isOffline ? { color: 'var(--gors-accent)' } : undefined}
-                      >
-                        {isOffline ? (
-                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                      </button>
+                      {!track.youtubeVideoId && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleOffline(track.id)}
+                          aria-label={
+                            isOffline
+                              ? `Remove offline copy of ${track.title}`
+                              : `Save ${track.title} offline`
+                          }
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#939BA6] hover:text-[#F1F3F5] hover:bg-white/[0.04]"
+                          style={isOffline ? { color: 'var(--gors-accent)' } : undefined}
+                        >
+                          {isOffline ? (
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
 
                       <button
                         type="button"
-                        onClick={() => void handleAddToActivePlaylist(track.id)}
+                        onClick={() => void handleAddToActivePlaylist(track)}
                         aria-label={`Add ${track.title} to playlist`}
                         className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#939BA6] hover:text-[#F1F3F5] hover:bg-white/[0.04]"
                       >

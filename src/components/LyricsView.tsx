@@ -1,9 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { Languages } from 'lucide-react';
-import { findActiveLyricIndex, formatTimecode, type LyricLine } from '../core/audioMath';
+import React, { useEffect, useRef, useState } from 'react';
+import { Languages, Sparkles } from 'lucide-react';
+import {
+  computeLyricLineState,
+  formatTimecode,
+  getLyricLineVisualParams,
+  type LyricLine,
+} from '../core/audioMath';
 import { gorsFetch } from '../lib/apiClient';
+import { setLyricsMovingBlur } from '../store/customizationSlice';
 import type { TrackDTO } from '../store/playerSlice';
-import { useAppSelector } from '../store/store';
+import { useAppDispatch, useAppSelector } from '../store/store';
 
 interface LyricsViewProps {
   currentTrack: TrackDTO | null;
@@ -20,12 +26,16 @@ const LANGUAGES = [
 ];
 
 export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) => {
+  const dispatch = useAppDispatch();
   const currentTimeSec = useAppSelector((s) => s.player.currentTimeSec);
+  const lyricsMovingBlur = useAppSelector((s) => s.customization.lyricsMovingBlur);
+
   const [lines, setLines] = useState<LyricLine[]>([]);
   const [loading, setLoading] = useState(false);
   const [targetLang, setTargetLang] = useState('original');
   const [translating, setTranslating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!currentTrack) return;
@@ -36,8 +46,8 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
       .then((res) => {
         if (active) setLines(res.lines);
       })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load lyrics');
+      .catch(() => {
+        if (active) setLines([]);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -46,6 +56,22 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
       active = false;
     };
   }, [currentTrack]);
+
+  const { activeIndex, lineProgress } = computeLyricLineState(
+    lines,
+    currentTimeSec,
+    currentTrack?.durationSec ?? 0
+  );
+
+  // Smoothly keep the active lyric line centered during playback
+  useEffect(() => {
+    if (activeIndex >= 0 && activeLineRef.current) {
+      activeLineRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+  }, [activeIndex]);
 
   const handleLanguageChange = async (lang: string) => {
     setTargetLang(lang);
@@ -79,8 +105,6 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
     );
   }
 
-  const activeIndex = findActiveLyricIndex(lines, currentTimeSec);
-
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
@@ -101,22 +125,38 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
           </div>
         </div>
 
-        <label className="flex items-center gap-2 text-xs text-[#939BA6]">
-          <Languages className="h-4 w-4" aria-hidden="true" />
-          <span>Translation</span>
-          <select
-            aria-label="Lyrics translation language"
-            value={targetLang}
-            onChange={(e) => void handleLanguageChange(e.target.value)}
-            className="rounded-lg border border-white/12 bg-[#14181F] px-3 py-1.5 text-xs font-medium text-[#F1F3F5]"
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => dispatch(setLyricsMovingBlur(!lyricsMovingBlur))}
+            aria-pressed={lyricsMovingBlur}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+              lyricsMovingBlur
+                ? 'border-white/20 bg-[#1B2029] text-[#F1F3F5]'
+                : 'border-white/10 bg-[#14181F] text-[#939BA6]'
+            }`}
           >
-            {LANGUAGES.map((lang) => (
-              <option key={lang.code} value={lang.code}>
-                {lang.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Moving Blur: {lyricsMovingBlur ? 'On' : 'Off'}</span>
+          </button>
+
+          <label className="flex items-center gap-2 text-xs text-[#939BA6]">
+            <Languages className="h-4 w-4" aria-hidden="true" />
+            <span>Translation</span>
+            <select
+              aria-label="Lyrics translation language"
+              value={targetLang}
+              onChange={(e) => void handleLanguageChange(e.target.value)}
+              className="rounded-lg border border-white/12 bg-[#14181F] px-3 py-1.5 text-xs font-medium text-[#F1F3F5]"
+            >
+              {LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
 
       {translating && (
@@ -132,38 +172,83 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
         </div>
       ) : lines.length === 0 ? (
         <p className="py-12 text-center text-sm text-[#939BA6]">
-          No synced lyrics available for this instrumental recording.
+          No synced lyrics available for this recording.
         </p>
       ) : (
-        <div className="space-y-3 py-4">
+        <div
+          data-testid="lyrics-moving-blur-list"
+          className="space-y-4 py-8"
+        >
           {lines.map((line, index) => {
-            const isActive = index === activeIndex;
+            const { isActive, opacity, blurPx } = getLyricLineVisualParams(
+              index,
+              activeIndex,
+              lyricsMovingBlur
+            );
             const translated =
               targetLang !== 'original' ? line.translations?.[targetLang] : undefined;
+            const chars = Array.from(line.text);
+            const litCharCount = isActive
+              ? Math.max(1, Math.round(chars.length * lineProgress))
+              : 0;
 
             return (
               <button
                 key={`${line.timeSec}-${index}`}
+                ref={isActive ? activeLineRef : undefined}
                 type="button"
                 onClick={() => onSeek(line.timeSec)}
-                className={`flex w-full items-start gap-4 rounded-lg px-4 py-3 text-left transition-colors ${
-                  isActive ? 'bg-[#1B2029]' : 'hover:bg-[#14181F]'
+                data-lyric-active={isActive ? 'true' : 'false'}
+                data-blur-px={blurPx}
+                style={{
+                  opacity,
+                  filter: blurPx > 0 ? `blur(${blurPx}px)` : 'blur(0px)',
+                }}
+                className={`group flex w-full items-start gap-4 rounded-xl px-5 py-3.5 text-left transition-[filter,opacity,transform,background-color] duration-500 ease-out hover:!opacity-100 hover:!blur-none ${
+                  isActive
+                    ? 'bg-[#14181F] border border-white/[0.08] translate-x-1'
+                    : 'hover:bg-[#14181F]/60'
                 }`}
               >
-                <span className="mt-1 w-10 shrink-0 text-xs font-mono-tabular text-[#939BA6]">
+                <span className="mt-1.5 w-10 shrink-0 text-xs font-mono-tabular text-[#939BA6]">
                   {formatTimecode(line.timeSec)}
                 </span>
-                <div className="space-y-1">
-                  <p
-                    className={`font-display text-lg sm:text-xl leading-snug transition-colors ${
-                      isActive ? 'font-semibold text-[#F1F3F5]' : 'text-[#939BA6]'
-                    }`}
-                    style={isActive ? { color: 'var(--gors-accent)' } : undefined}
-                  >
-                    {line.text}
-                  </p>
+
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  {isActive ? (
+                    <p
+                      data-testid="active-lyric-line"
+                      className="font-display text-2xl sm:text-3xl font-bold leading-snug tracking-tight"
+                    >
+                      {chars.map((char, charIdx) => (
+                        <span
+                          key={charIdx}
+                          className="transition-colors duration-150"
+                          style={{
+                            color:
+                              charIdx < litCharCount
+                                ? 'var(--gors-accent)'
+                                : 'rgba(241, 243, 245, 0.36)',
+                          }}
+                        >
+                          {char}
+                        </span>
+                      ))}
+                    </p>
+                  ) : (
+                    <p className="font-display text-lg sm:text-xl font-normal leading-snug text-[#F1F3F5]">
+                      {line.text}
+                    </p>
+                  )}
+
                   {translated && (
-                    <p className="text-sm text-[#F1F3F5]/80">{translated}</p>
+                    <p
+                      className={`text-sm ${
+                        isActive ? 'text-[#F1F3F5]/90 font-medium' : 'text-[#939BA6]'
+                      }`}
+                    >
+                      {translated}
+                    </p>
                   )}
                 </div>
               </button>

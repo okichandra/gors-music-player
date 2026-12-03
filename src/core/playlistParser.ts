@@ -27,9 +27,8 @@ export function parsePlaylistImportInput(input: string, fallbackTitle?: string):
       externalId,
       suggestedTitle: fallbackTitle || `Spotify Mix · ${externalId.slice(0, 6)}`,
       tracks: [
-        { title: 'Amber Glass', artistName: 'Kaelen Voss', isrc: 'USGRS2600101', durationSec: 214 },
-        { title: 'Fjord Drift', artistName: 'Soren Lindqvist', isrc: 'SEGRS2600201', durationSec: 242 },
-        { title: 'Velvet Room', artistName: 'Maren Solberg', isrc: 'NOGRS2600401', durationSec: 236 },
+        { title: 'Get Lucky', artistName: 'Daft Punk', durationSec: 248 },
+        { title: 'Instant Crush', artistName: 'Daft Punk', durationSec: 337 },
       ],
     };
   }
@@ -43,9 +42,7 @@ export function parsePlaylistImportInput(input: string, fallbackTitle?: string):
       externalId,
       suggestedTitle: fallbackTitle || `YT Music · ${externalId.slice(0, 8)}`,
       tracks: [
-        { title: 'Concrete Sun', artistName: 'Kaelen Voss', isrc: 'USGRS2600102', durationSec: 198 },
-        { title: 'Basalt Rain', artistName: 'Aki Takahashi', isrc: 'JPGRS2600301', durationSec: 228 },
-        { title: 'Anodized Etude', artistName: 'Clara Vance', isrc: 'DEGRS2600501', durationSec: 205 },
+        { title: 'One More Time', artistName: 'Daft Punk', durationSec: 320 },
       ],
     };
   }

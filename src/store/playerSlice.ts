@@ -3,6 +3,7 @@ import type { SourceProviderRef, AudioSynthesisParams } from '../db/schema';
 
 export type GorsView =
   | 'discover'
+  | 'search'
   | 'player'
   | 'artist'
   | 'album'
@@ -49,6 +50,8 @@ export interface TrackDTO {
     genres: string[];
     monthlyListeners: number;
   };
+  youtubeVideoId?: string;
+  youtubeChannelTitle?: string;
 }
 
 export interface PlayerState {
@@ -85,20 +88,20 @@ export interface PlayerState {
 
 const initialState: PlayerState = {
   catalog: [],
-  catalogLoading: true,
+  catalogLoading: false,
   catalogError: null,
   queue: [],
   currentTrackId: null,
   isPlaying: false,
   isBuffering: false,
   currentTimeSec: 0,
-  durationSec: 45,
+  durationSec: 0,
   volume: 0.85,
   muted: false,
   repeatMode: 'all',
   shuffle: false,
-  activeProvider: 'qobuz',
-  resolutionNotice: 'ISRC verified lossless stream ready',
+  activeProvider: 'youtube_data_api',
+  resolutionNotice: 'YouTube Data API streaming ready',
   streamMode: 'hls',
   offlineTrackIds: [],
   eqBandsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -126,10 +129,6 @@ const playerSlice = createSlice({
       if (state.queue.length === 0 && action.payload.length > 0) {
         state.queue = action.payload.map((t) => t.id);
       }
-      if (state.currentTrackId === null && action.payload.length > 0) {
-        state.currentTrackId = action.payload[0].id;
-        state.durationSec = action.payload[0].durationSec;
-      }
     },
     setCatalogLoading(state, action: PayloadAction<boolean>) {
       state.catalogLoading = action.payload;
@@ -137,6 +136,17 @@ const playerSlice = createSlice({
     setCatalogError(state, action: PayloadAction<string | null>) {
       state.catalogError = action.payload;
       state.catalogLoading = false;
+    },
+    upsertExternalTrack(state, action: PayloadAction<TrackDTO>) {
+      const idx = state.catalog.findIndex((t) => t.id === action.payload.id);
+      if (idx >= 0) {
+        state.catalog[idx] = action.payload;
+      } else {
+        state.catalog.push(action.payload);
+      }
+      if (!state.queue.includes(action.payload.id)) {
+        state.queue.unshift(action.payload.id);
+      }
     },
     setCurrentTrack(state, action: PayloadAction<{ trackId: number; autoPlay?: boolean }>) {
       state.currentTrackId = action.payload.trackId;
@@ -251,6 +261,7 @@ export const {
   setCatalog,
   setCatalogLoading,
   setCatalogError,
+  upsertExternalTrack,
   setCurrentTrack,
   setQueue,
   setIsPlaying,

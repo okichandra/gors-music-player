@@ -188,7 +188,7 @@ export const StatsAndSyncView: React.FC<StatsAndSyncViewProps> = ({
               rows={4}
               value={importInput}
               onChange={(e) => setImportInput(e.target.value)}
-              placeholder="https://open.spotify.com/playlist/... or Kaelen Voss - Amber Glass"
+              placeholder="https://open.spotify.com/playlist/... or Daft Punk - Get Lucky"
               className="w-full rounded-lg border border-white/10 bg-[#0B0D10] px-3 py-2 text-xs text-[#F1F3F5]"
             />
             <div className="flex items-center justify-between gap-3">

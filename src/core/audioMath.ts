@@ -120,3 +120,82 @@ export function formatTimecode(seconds: number): string {
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
+
+/**
+ * Computes active lyric index and continuous 0..1 progress across the active lyric line
+ * for smooth character-by-character follow-through highlighting.
+ */
+export function computeLyricLineState(
+  lines: LyricLine[],
+  currentTimeSec: number,
+  trackDurationSec: number
+): {
+  activeIndex: number;
+  lineProgress: number;
+} {
+  const activeIndex = findActiveLyricIndex(lines, currentTimeSec);
+  if (activeIndex < 0 || !lines[activeIndex]) {
+    return { activeIndex: -1, lineProgress: 0 };
+  }
+  const start = lines[activeIndex].timeSec;
+  const nextStart =
+    activeIndex + 1 < lines.length
+      ? lines[activeIndex + 1].timeSec
+      : Math.max(start + 4, trackDurationSec || start + 6);
+  const span = Math.max(0.4, nextStart - start);
+  const lineProgress = clamp((currentTimeSec - start) / span, 0, 1);
+  return {
+    activeIndex,
+    lineProgress: Number(lineProgress.toFixed(4)),
+  };
+}
+
+/**
+ * Computes moving-blur and fade parameters per lyric line based on distance from active line.
+ */
+export function getLyricLineVisualParams(
+  index: number,
+  activeIndex: number,
+  blurEnabled: boolean = true
+): {
+  isActive: boolean;
+  distance: number;
+  opacity: number;
+  blurPx: number;
+} {
+  if (activeIndex < 0) {
+    const distance = index;
+    return {
+      isActive: false,
+      distance,
+      opacity: clamp(0.65 - distance * 0.1, 0.2, 0.65),
+      blurPx: blurEnabled ? Number(clamp(distance * 0.7, 0, 2.8).toFixed(2)) : 0,
+    };
+  }
+
+  const distance = Math.abs(index - activeIndex);
+  if (distance === 0) {
+    return {
+      isActive: true,
+      distance: 0,
+      opacity: 1,
+      blurPx: 0,
+    };
+  }
+
+  const opacity = distance === 1 ? 0.48 : distance === 2 ? 0.3 : 0.16;
+  const blurPx = blurEnabled
+    ? distance === 1
+      ? 1.1
+      : distance === 2
+      ? 2.2
+      : 3.4
+    : 0;
+
+  return {
+    isActive: false,
+    distance,
+    opacity,
+    blurPx,
+  };
+}

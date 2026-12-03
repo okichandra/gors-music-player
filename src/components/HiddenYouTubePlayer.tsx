@@ -1,0 +1,360 @@
+import React, { useEffect, useRef } from 'react';
+import { ytAudioBridge } from '../audio/ytAudioBridge';
+import {
+  setIsBuffering,
+  setIsPlaying,
+  setPlaybackProgress,
+  setResolutionMeta,
+  type TrackDTO,
+} from '../store/playerSlice';
+import { useAppDispatch, useAppSelector } from '../store/store';
+
+interface YTPlayerInstance {
+  loadVideoById: (videoId: string) => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
+  setVolume: (volume: number) => void;
+  mute: () => void;
+  unMute: () => void;
+  setPlaybackRate: (rate: number) => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+  getPlayerState: () => number;
+  destroy: () => void;
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        element: HTMLElement | string,
+        options: {
+          height: string | number;
+          width: string | number;
+          videoId?: string;
+          playerVars?: Record<string, number | string>;
+          events?: {
+            onReady?: () => void;
+            onStateChange?: (event: { data: number }) => void;
+            onError?: (event: { data: number }) => void;
+          };
+        }
+      ) => YTPlayerInstance;
+      PlayerState?: {
+        ENDED: number;
+        PLAYING: number;
+        PAUSED: number;
+        BUFFERING: number;
+      };
+    };
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+interface HiddenYouTubePlayerProps {
+  currentTrack: TrackDTO | null;
+  onEnded: () => void;
+}
+
+const YT_ERROR_MESSAGES: Record<number, string> = {
+  2: 'Invalid YouTube video ID.',
+  5: 'YouTube HTML5 player could not decode this stream.',
+  100: 'This YouTube video was removed or marked private.',
+  101: 'The video owner disabled embedded playback for this track.',
+  150: 'The video owner disabled embedded playback for this track.',
+};
+
+/**
+ * Mounts YouTube IFrame Player API in an off-screen audio-only container when
+ * `hideVideoPlayer` is enabled, driving playback state, progress, and events.
+ */
+export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
+  currentTrack,
+  onEnded,
+}) => {
+  const dispatch = useAppDispatch();
+  const youtubeStreamingEnabled = useAppSelector(
+    (s) => s.customization.youtubeStreamingEnabled
+  );
+  const hideVideoPlayer = useAppSelector((s) => s.customization.hideVideoPlayer);
+  const volume = useAppSelector((s) => s.player.volume);
+  const muted = useAppSelector((s) => s.player.muted);
+  const speed = useAppSelector((s) => s.player.speed);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const playerRef = useRef<YTPlayerInstance | null>(null);
+  const readyRef = useRef(false);
+  const pendingCommandRef = useRef<{
+    videoId: string;
+    opts?: { volume?: number; muted?: boolean; speed?: number };
+  } | null>(null);
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+
+  useEffect(() => {
+    if (!youtubeStreamingEnabled) {
+      ytAudioBridge.unregister();
+      return;
+    }
+
+    let cancelled = false;
+    let progressTimer: number | null = null;
+    let scriptWaitTimer: number | null = null;
+
+    const clearProgressTimer = () => {
+      if (progressTimer !== null) {
+        window.clearInterval(progressTimer);
+        progressTimer = null;
+      }
+    };
+
+    const startProgressTimer = () => {
+      clearProgressTimer();
+      progressTimer = window.setInterval(() => {
+        const p = playerRef.current;
+        if (!p || !readyRef.current) return;
+        try {
+          const cur = p.getCurrentTime();
+          const dur = p.getDuration();
+          if (Number.isFinite(cur)) {
+            dispatch(
+              setPlaybackProgress({
+                currentTimeSec: cur,
+                durationSec: Number.isFinite(dur) && dur > 0 ? dur : undefined,
+              })
+            );
+          }
+        } catch {
+          // Ignore transient player polling
+        }
+      }, 250);
+    };
+
+    const applyOpts = (
+      p: YTPlayerInstance,
+      opts?: { volume?: number; muted?: boolean; speed?: number }
+    ) => {
+      const vol = opts?.volume ?? volumeRef.current;
+      const isMuted = opts?.muted ?? mutedRef.current;
+      const rate = opts?.speed ?? speedRef.current;
+      try {
+        p.setVolume(Math.round(vol * 100));
+        if (isMuted) p.mute();
+        else p.unMute();
+        if (typeof p.setPlaybackRate === 'function') {
+          p.setPlaybackRate(rate);
+        }
+      } catch {
+        // Ignore transient option sync error
+      }
+    };
+
+    const ensurePlayerCreated = (initialVideoId?: string) => {
+      if (cancelled || !containerRef.current || !window.YT?.Player) return;
+      if (playerRef.current) return;
+
+      playerRef.current = new window.YT.Player(containerRef.current, {
+        height: '1',
+        width: '1',
+        videoId: initialVideoId || undefined,
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          enablejsapi: 1,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: () => {
+            if (cancelled || !playerRef.current) return;
+            readyRef.current = true;
+            applyOpts(playerRef.current);
+            if (pendingCommandRef.current) {
+              const cmd = pendingCommandRef.current;
+              pendingCommandRef.current = null;
+              applyOpts(playerRef.current, cmd.opts);
+              playerRef.current.loadVideoById(cmd.videoId);
+              playerRef.current.playVideo();
+            } else if (initialVideoId) {
+              playerRef.current.playVideo();
+            }
+          },
+          onStateChange: (event) => {
+            if (cancelled) return;
+            const state = event.data;
+            if (state === 1) {
+              // PLAYING
+              dispatch(setIsBuffering(false));
+              dispatch(setIsPlaying(true));
+              startProgressTimer();
+            } else if (state === 3) {
+              // BUFFERING
+              dispatch(setIsBuffering(true));
+            } else if (state === 2) {
+              // PAUSED
+              dispatch(setIsBuffering(false));
+              dispatch(setIsPlaying(false));
+              clearProgressTimer();
+            } else if (state === 0) {
+              // ENDED
+              clearProgressTimer();
+              dispatch(setIsBuffering(false));
+              dispatch(setIsPlaying(false));
+              onEndedRef.current();
+            }
+          },
+          onError: (event) => {
+            clearProgressTimer();
+            dispatch(setIsBuffering(false));
+            dispatch(setIsPlaying(false));
+            dispatch(
+              setResolutionMeta({
+                provider: 'youtube_data_api',
+                notice:
+                  YT_ERROR_MESSAGES[event.data] ||
+                  `YouTube playback error (code ${event.data}).`,
+              })
+            );
+          },
+        },
+      });
+    };
+
+    const loadScriptIfNeeded = () => {
+      if (window.YT?.Player) {
+        ensurePlayerCreated(pendingCommandRef.current?.videoId);
+        return;
+      }
+
+      if (!document.getElementById('gors-yt-iframe-api')) {
+        const prevReady = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = () => {
+          if (prevReady) prevReady();
+          ensurePlayerCreated(pendingCommandRef.current?.videoId);
+        };
+        const tag = document.createElement('script');
+        tag.id = 'gors-yt-iframe-api';
+        tag.src = 'https://www.youtube.com/iframe_api';
+        tag.async = true;
+        tag.onerror = () => {
+          dispatch(setIsBuffering(false));
+          dispatch(setIsPlaying(false));
+          dispatch(
+            setResolutionMeta({
+              provider: 'youtube_data_api',
+              notice: 'Unable to load YouTube IFrame Player API.',
+            })
+          );
+        };
+        document.head.appendChild(tag);
+      } else {
+        // Script already injected and still loading; wait until window.YT.Player becomes ready
+        scriptWaitTimer = window.setInterval(() => {
+          if (window.YT?.Player) {
+            if (scriptWaitTimer !== null) {
+              window.clearInterval(scriptWaitTimer);
+              scriptWaitTimer = null;
+            }
+            ensurePlayerCreated(pendingCommandRef.current?.videoId);
+          }
+        }, 120);
+      }
+    };
+
+    ytAudioBridge.register({
+      loadAndPlay: (videoId, opts) => {
+        if (!videoId) return;
+        if (playerRef.current && readyRef.current) {
+          applyOpts(playerRef.current, opts);
+          playerRef.current.loadVideoById(videoId);
+          playerRef.current.playVideo();
+        } else {
+          pendingCommandRef.current = { videoId, opts };
+          loadScriptIfNeeded();
+        }
+      },
+      play: () => {
+        if (playerRef.current && readyRef.current) {
+          playerRef.current.playVideo();
+        }
+      },
+      pause: () => {
+        clearProgressTimer();
+        if (playerRef.current && readyRef.current) {
+          try {
+            playerRef.current.pauseVideo();
+          } catch {
+            // Ignore pause when uninitialized
+          }
+        }
+      },
+      seekTo: (seconds) => {
+        if (playerRef.current && readyRef.current) {
+          playerRef.current.seekTo(Math.max(0, seconds), true);
+        }
+      },
+      setVolume: (vol) => {
+        if (playerRef.current && readyRef.current) {
+          playerRef.current.setVolume(Math.round(vol * 100));
+        }
+      },
+      setMuted: (isMuted) => {
+        if (playerRef.current && readyRef.current) {
+          if (isMuted) playerRef.current.mute();
+          else playerRef.current.unMute();
+        }
+      },
+      setPlaybackRate: (rate) => {
+        if (playerRef.current && readyRef.current && typeof playerRef.current.setPlaybackRate === 'function') {
+          playerRef.current.setPlaybackRate(rate);
+        }
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      clearProgressTimer();
+      if (scriptWaitTimer !== null) window.clearInterval(scriptWaitTimer);
+      ytAudioBridge.unregister();
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy();
+        } catch {
+          // Ignore destroy failure
+        }
+        playerRef.current = null;
+        readyRef.current = false;
+      }
+    };
+  }, [youtubeStreamingEnabled, dispatch]);
+
+  if (!youtubeStreamingEnabled) return null;
+
+  return (
+    <div
+      data-testid="hidden-youtube-video-container"
+      data-video-hidden={hideVideoPlayer ? 'true' : 'false'}
+      data-video-id={currentTrack?.youtubeVideoId || ''}
+      aria-hidden="true"
+      className={
+        hideVideoPlayer
+          ? 'fixed -left-[9999px] -top-[9999px] h-px w-px overflow-hidden opacity-0 pointer-events-none'
+          : 'fixed bottom-20 right-4 z-20 h-28 w-48 overflow-hidden rounded-lg border border-white/10 bg-[#0B0D10]'
+      }
+    >
+      <div ref={containerRef} />
+    </div>
+  );
+};

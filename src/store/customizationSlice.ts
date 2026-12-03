@@ -40,6 +40,10 @@ export interface CustomizationState {
   doubleTapSeekSec: number;
   providerPriority: ProviderId[];
   simulatedBlockedProviders: ProviderId[];
+  youtubeStreamingEnabled: boolean;
+  hideVideoPlayer: boolean;
+  youtubeAudioQuality: 'bestaudio' | 'balanced' | 'datasaver';
+  lyricsMovingBlur: boolean;
 }
 
 const initialState: CustomizationState = {
@@ -53,8 +57,12 @@ const initialState: CustomizationState = {
   compactDensity: false,
   swipeSeekGesture: true,
   doubleTapSeekSec: 10,
-  providerPriority: [...DEFAULT_PROVIDER_PRIORITY],
+  providerPriority: ['ytmusic', ...DEFAULT_PROVIDER_PRIORITY.filter((p) => p !== 'ytmusic')],
   simulatedBlockedProviders: [],
+  youtubeStreamingEnabled: true,
+  hideVideoPlayer: true,
+  youtubeAudioQuality: 'bestaudio',
+  lyricsMovingBlur: true,
 };
 
 const customizationSlice = createSlice({
@@ -91,6 +99,21 @@ const customizationSlice = createSlice({
     setDoubleTapSeekSec(state, action: PayloadAction<number>) {
       state.doubleTapSeekSec = action.payload;
     },
+    setYoutubeStreamingEnabled(state, action: PayloadAction<boolean>) {
+      state.youtubeStreamingEnabled = action.payload;
+    },
+    setHideVideoPlayer(state, action: PayloadAction<boolean>) {
+      state.hideVideoPlayer = action.payload;
+    },
+    setYoutubeAudioQuality(
+      state,
+      action: PayloadAction<'bestaudio' | 'balanced' | 'datasaver'>
+    ) {
+      state.youtubeAudioQuality = action.payload;
+    },
+    setLyricsMovingBlur(state, action: PayloadAction<boolean>) {
+      state.lyricsMovingBlur = action.payload;
+    },
     moveProviderUp(state, action: PayloadAction<ProviderId>) {
       const idx = state.providerPriority.indexOf(action.payload);
       if (idx > 0) {
@@ -125,6 +148,10 @@ export const {
   setCompactDensity,
   setSwipeSeekGesture,
   setDoubleTapSeekSec,
+  setYoutubeStreamingEnabled,
+  setHideVideoPlayer,
+  setYoutubeAudioQuality,
+  setLyricsMovingBlur,
   moveProviderUp,
   toggleSimulatedBlockedProvider,
   hydrateCustomization,

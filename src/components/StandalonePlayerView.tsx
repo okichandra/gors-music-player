@@ -102,14 +102,14 @@ export const StandalonePlayerView: React.FC<StandalonePlayerViewProps> = ({
   if (!currentTrack) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-16 text-center">
-        <p className="text-sm text-[#939BA6]">Select a track from Discover to start listening.</p>
+        <p className="text-sm text-[#939BA6]">Search or pick a YouTube track to start listening.</p>
         <button
           type="button"
-          onClick={() => dispatch(navigateView('discover'))}
+          onClick={() => dispatch(navigateView('search'))}
           className="mt-4 rounded-lg px-5 py-2.5 text-sm font-semibold text-[#0B0D10]"
           style={{ backgroundColor: 'var(--gors-accent)' }}
         >
-          Browse Catalog
+          Open Search
         </button>
       </div>
     );

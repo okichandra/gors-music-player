@@ -64,6 +64,11 @@ export const PersistentPlayerBar: React.FC<PersistentPlayerBarProps> = ({
   const isOffline = offlineTrackIds.includes(currentTrack.id);
   const effectiveDur = durationSec || currentTrack.durationSec;
 
+  const providerLabel =
+    activeProvider === 'youtube_data_api'
+      ? 'YouTube Data API'
+      : activeProvider.replace(/_/g, ' ');
+
   const handleOpenPlayer = () => {
     dispatch(navigateView(activeView === 'player' ? 'discover' : 'player'));
   };
@@ -115,7 +120,7 @@ export const PersistentPlayerBar: React.FC<PersistentPlayerBarProps> = ({
               <span className="hidden md:inline" aria-hidden="true">
                 ·
               </span>
-              <span className="hidden md:inline capitalize">{activeProvider}</span>
+              <span className="hidden md:inline">{providerLabel}</span>
               {r128Enabled && (
                 <>
                   <span className="hidden lg:inline" aria-hidden="true">

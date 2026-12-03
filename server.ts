@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import dotenv from 'dotenv';
@@ -44,7 +45,24 @@ import {
   getPythonProviderCapabilities,
   searchExternalProviders,
 } from './src/server/pythonBridge.ts';
-import { optionalAuth, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  sqliteAuthenticateLocalUser,
+  sqliteDeleteSession,
+  sqliteGetDatabaseInfo,
+  sqliteRegisterLocalUser,
+  sqliteUpsertYouTubeTrack,
+} from './src/db/localSqlite.ts';
+import {
+  fetchYouTubeDiscoverTracks,
+  searchYouTubeDataApi,
+} from './src/server/youtubeDataApi.ts';
+import {
+  extractAuthToken,
+  optionalAuth,
+  requireAuth,
+  SESSION_COOKIE_NAME,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 
 dotenv.config();
 
@@ -109,7 +127,7 @@ app.use((req, res, next) => {
       : "'self' https: wss:";
   res.setHeader(
     'Content-Security-Policy',
-    `default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; media-src 'self' blob: data: https:; img-src 'self' data: blob: https:; connect-src ${connectSrc};`
+    `default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: data: https:; img-src 'self' data: blob: https:; connect-src ${connectSrc};`
   );
 
   const origin = req.headers.origin;
@@ -126,7 +144,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, X-Gors-Session, Range'
+      'Authorization, Content-Type, X-Gors-Session, X-Requested-With, Range'
     );
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   }
@@ -139,12 +157,122 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '30mb' }));
 
+function setSessionCookie(res: express.Response, req: express.Request, token: string, expiresAtMs: number) {
+  const isHttps =
+    req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const cookieAttrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000))}`,
+    isHttps ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', cookieAttrs.join('; '));
+}
+
+function clearSessionCookie(res: express.Response, req: express.Request) {
+  const isHttps =
+    req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const cookieAttrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', cookieAttrs.join('; '));
+}
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'gors', timestamp: new Date().toISOString() });
 });
 
-// Sync authenticated Firebase user into Cloud SQL
+// Local Personal Database Configuration & Status (no secrets exposed)
+app.get('/api/system/db-info', (_req, res) => {
+  try {
+    res.json(sqliteGetDatabaseInfo());
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Database inspection failed',
+    });
+  }
+});
+
+// Local SQLite Auth: Sign Up
+app.post('/api/auth/signup', (req, res) => {
+  const limit = authLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Too many authentication requests' });
+  }
+
+  const email = typeof req.body?.email === 'string' ? req.body.email : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const displayName =
+    typeof req.body?.displayName === 'string' ? req.body.displayName : undefined;
+
+  try {
+    const result = sqliteRegisterLocalUser({ email, password, displayName });
+    setSessionCookie(res, req, result.token, result.expiresAtMs);
+    res.status(201).json({ user: result.user, token: result.token });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Sign up failed';
+    const status = message.includes('already exists') ? 409 : 400;
+    res.status(status).json({ error: message });
+  }
+});
+
+// Local SQLite Auth: Sign In
+app.post('/api/auth/signin', (req, res) => {
+  const limit = authLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Too many authentication requests' });
+  }
+
+  const email = typeof req.body?.email === 'string' ? req.body.email : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  try {
+    const result = sqliteAuthenticateLocalUser({ email, password });
+    setSessionCookie(res, req, result.token, result.expiresAtMs);
+    res.json({ user: result.user, token: result.token });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Sign in failed';
+    res.status(401).json({ error: message });
+  }
+});
+
+// Local SQLite Auth: Logout
+app.post('/api/auth/logout', (req, res) => {
+  const { token } = extractAuthToken(req);
+  if (token) {
+    sqliteDeleteSession(token);
+  }
+  clearSessionCookie(res, req);
+  res.json({ loggedOut: true });
+});
+
+// Current authenticated user session
+app.get('/api/auth/me', optionalAuth, (req, res) => {
+  const authReq = req as AuthRequest;
+  if (!authReq.user) {
+    return res.json({ user: null });
+  }
+  res.json({
+    user: {
+      uid: authReq.user.uid,
+      email: authReq.user.email || '',
+      displayName:
+        authReq.user.name ||
+        (authReq.user.email ? authReq.user.email.split('@')[0] : 'Listener'),
+      provider: authReq.user.provider,
+    },
+  });
+});
+
+// Sync authenticated Firebase/local user into database
 app.post('/api/auth/sync', requireAuth, async (req, res) => {
   const limit = authLimiter.consume(getClientKey(req));
   if (!limit.allowed) {
@@ -229,26 +357,43 @@ app.post('/api/resolve-stream', optionalAuth, async (req, res) => {
 
   try {
     const track = await getTrackById(trackId);
-    if (!track) {
+    if (!track && trackId < 10000) {
       return res.status(404).json({ error: 'Track not found' });
     }
 
+    const effectiveTrack = track ?? {
+      id: trackId,
+      isrc: `YTGORS${trackId}`,
+      title: 'YouTube Audio Stream',
+      artist: { name: 'YouTube Music' },
+      durationSec: 45,
+      sourceProviders: [
+        {
+          provider: 'ytmusic' as ProviderId,
+          externalId: `yt-${trackId}`,
+          available: true,
+          bitrateKbps: 256,
+          format: 'OPUS' as const,
+        },
+      ],
+    };
+
     const resolution = resolveProviderForTrack(
       {
-        id: track.id,
-        isrc: track.isrc,
-        title: track.title,
-        artistName: track.artist.name,
-        durationSec: track.durationSec,
-        sourceProviders: track.sourceProviders,
+        id: effectiveTrack.id,
+        isrc: effectiveTrack.isrc,
+        title: effectiveTrack.title,
+        artistName: effectiveTrack.artist.name,
+        durationSec: effectiveTrack.durationSec,
+        sourceProviders: effectiveTrack.sourceProviders,
       },
       { preferredOrder, blockedProviders }
     );
 
     const token = signStreamToken(
       {
-        trackId: track.id,
-        isrc: track.isrc,
+        trackId: effectiveTrack.id,
+        isrc: effectiveTrack.isrc,
         provider: resolution.selectedProvider,
         uid: authReq.listenerUid,
       },
@@ -322,14 +467,24 @@ app.get('/api/stream/:token', async (req, res) => {
 
   try {
     const track = await getTrackById(verified.payload.trackId);
-    if (!track) {
+    if (!track && verified.payload.trackId < 10000) {
       return res.status(404).json({ error: 'Track audio not found' });
     }
 
-    let audioBuffer = wavCache.get(track.id);
+    const effectiveId = verified.payload.trackId;
+    const audioParams = track?.audioParams ?? {
+      baseFreqHz: 146.83 + (effectiveId % 7) * 18,
+      chordProgression: [0, 3, 7, 10, 5, 8, 12, 7],
+      tempoBpm: 84,
+      waveform: 'electric_keys' as const,
+      harmonicProfile: [1, 0.4, 0.2, 0.08],
+    };
+    const durationSec = track?.durationSec ?? 45;
+
+    let audioBuffer = wavCache.get(effectiveId);
     if (!audioBuffer) {
-      audioBuffer = synthesizeTrackWav(track.audioParams, track.durationSec);
-      wavCache.set(track.id, audioBuffer);
+      audioBuffer = synthesizeTrackWav(audioParams, durationSec);
+      wavCache.set(effectiveId, audioBuffer);
     }
 
     const totalLength = audioBuffer.length;
@@ -549,6 +704,106 @@ app.post('/api/playlists/:id/tracks', optionalAuth, async (req, res) => {
   } catch (error: unknown) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to add track',
+    });
+  }
+});
+
+// YouTube Data API v3 Streaming Configuration Status (never exposes secret key)
+app.get('/api/youtube/status', (_req, res) => {
+  const raw = (process.env.YOUTUBE_API_KEY || '').trim();
+  const apiKeyConfigured = Boolean(
+    raw && raw !== 'false' && raw !== 'MY_YOUTUBE_API_KEY'
+  );
+  res.json({
+    apiKeyConfigured,
+    streamingProvider: 'youtube_data_api',
+    hideVideoPlayerDefault: true,
+    fallbackEngine: apiKeyConfigured ? 'youtube_data_api_v3' : 'api_key_required',
+  });
+});
+
+// YouTube Data API Trending / Most Popular Music Tracks
+app.get('/api/youtube/discover', async (req, res) => {
+  const limit = searchLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Discover rate limit exceeded' });
+  }
+  const maxResults = Math.min(16, Math.max(1, Number(req.query.maxResults || 12)));
+  try {
+    const result = await fetchYouTubeDiscoverTracks(maxResults);
+    res.json(result);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'YouTube discover failed',
+    });
+  }
+});
+
+// Persist a played or saved YouTube Data API track into local SQLite for playlists and history
+app.post('/api/youtube/track', optionalAuth, (req, res) => {
+  const videoId = typeof req.body?.videoId === 'string' ? req.body.videoId.trim() : '';
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  const artistName =
+    typeof req.body?.artistName === 'string' ? req.body.artistName.trim() : 'YouTube Artist';
+  const channelTitle =
+    typeof req.body?.channelTitle === 'string' ? req.body.channelTitle.trim() : artistName;
+  const thumbnailUrl =
+    typeof req.body?.thumbnailUrl === 'string' ? req.body.thumbnailUrl.trim() : '';
+  const durationSec = Number(req.body?.durationSec || 180);
+
+  if (!videoId || !title) {
+    return res.status(400).json({ error: 'videoId and title are required' });
+  }
+
+  try {
+    const trackId = sqliteUpsertYouTubeTrack({
+      videoId,
+      title,
+      artistName,
+      channelTitle,
+      thumbnailUrl,
+      durationSec,
+    });
+    res.json({ trackId });
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to store YouTube track',
+    });
+  }
+});
+
+// YouTube Data API Search & Autocomplete Suggestions
+app.get('/api/youtube/search', async (req, res) => {
+  const limit = searchLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Search rate limit exceeded' });
+  }
+
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const maxResults = Math.min(12, Math.max(1, Number(req.query.maxResults || 8)));
+  const rawKey = (process.env.YOUTUBE_API_KEY || '').trim();
+  const apiKeyConfigured = Boolean(
+    rawKey && rawKey !== 'false' && rawKey !== 'MY_YOUTUBE_API_KEY'
+  );
+  if (!q) {
+    return res.json({
+      query: '',
+      items: [],
+      suggestions: [],
+      source: 'youtube_data_api_v3',
+      apiKeyConfigured,
+      cached: false,
+    });
+  }
+
+  try {
+    const result = await searchYouTubeDataApi(q, maxResults);
+    res.json(result);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'YouTube search failed',
     });
   }
 });
@@ -823,9 +1078,15 @@ app.post('/api/sync/dispatch', optionalAuth, async (req, res) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: ['.run.app', 'localhost', '127.0.0.1'],
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -839,7 +1100,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`GORS standalone audio server listening on http://0.0.0.0:${PORT}`);
   });
 }

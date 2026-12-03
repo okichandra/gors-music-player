@@ -16,6 +16,29 @@ import {
   type AudioSynthesisParams,
 } from './schema.ts';
 import { SEED_ALBUMS, SEED_ARTISTS, SEED_TRACKS } from '../data/catalogSeed.ts';
+import {
+  sqliteAddTrackToPlaylistRecord,
+  sqliteCreatePlaylistRecord,
+  sqliteCreateSyncJob,
+  sqliteCreateUploadedTrackRecord,
+  sqliteEnsureSeeded,
+  sqliteGetCatalogTracks,
+  sqliteGetListeningStats,
+  sqliteGetLyricsForTrack,
+  sqliteGetTrackById,
+  sqliteGetUploadedTracks,
+  sqliteGetUserPlaylists,
+  sqliteGetUserPreferences,
+  sqliteRecordPlayEvent,
+  sqliteSaveLyricTranslations,
+  sqliteSaveUserPreferences,
+  sqliteUpdateSyncJobStatus,
+  sqliteUpsertUserRecord,
+} from './localSqlite.ts';
+
+function useLocalSqlite(): boolean {
+  return process.env.DB_MODE !== 'postgres' || !isDatabaseConfigured();
+}
 
 export interface CatalogTrackDTO {
   id: number;
@@ -32,6 +55,8 @@ export interface CatalogTrackDTO {
   explicit: boolean;
   sourceProviders: SourceProviderRef[];
   audioParams: AudioSynthesisParams;
+  youtubeVideoId?: string;
+  youtubeChannelTitle?: string;
   album: {
     id: number;
     slug: string;
@@ -59,7 +84,12 @@ export interface CatalogTrackDTO {
 let seedPromise: Promise<void> | null = null;
 
 export async function ensureCatalogSeeded(): Promise<void> {
+  if (useLocalSqlite()) {
+    sqliteEnsureSeeded();
+    return;
+  }
   if (!isDatabaseConfigured()) return;
+  if (SEED_ARTISTS.length === 0 || SEED_TRACKS.length === 0) return;
   if (seedPromise) return seedPromise;
 
   seedPromise = (async () => {
@@ -171,6 +201,9 @@ export async function ensureCatalogSeeded(): Promise<void> {
 }
 
 export async function getCatalogTracks(query?: string): Promise<CatalogTrackDTO[]> {
+  if (useLocalSqlite()) {
+    return sqliteGetCatalogTracks(query);
+  }
   try {
     await ensureCatalogSeeded();
     const rows = await db
@@ -243,6 +276,7 @@ export async function getCatalogTracks(query?: string): Promise<CatalogTrackDTO[
 }
 
 export async function getTrackById(trackId: number): Promise<CatalogTrackDTO | null> {
+  if (useLocalSqlite()) return sqliteGetTrackById(trackId);
   const all = await getCatalogTracks();
   return all.find((t) => t.id === trackId) ?? null;
 }
@@ -253,6 +287,7 @@ export async function getLyricsForTrack(trackId: number): Promise<{
   synced: boolean;
   lines: LyricLineRecord[];
 } | null> {
+  if (useLocalSqlite()) return sqliteGetLyricsForTrack(trackId);
   try {
     await ensureCatalogSeeded();
     const rows = await db.select().from(lyrics).where(eq(lyrics.trackId, trackId)).limit(1);
@@ -274,6 +309,7 @@ export async function saveLyricTranslations(
   targetLang: string,
   translatedTexts: string[]
 ): Promise<LyricLineRecord[]> {
+  if (useLocalSqlite()) return sqliteSaveLyricTranslations(trackId, targetLang, translatedTexts);
   try {
     const existing = await db.select().from(lyrics).where(eq(lyrics.trackId, trackId)).limit(1);
     if (!existing.length) return [];
@@ -300,6 +336,7 @@ export async function upsertUserRecord(
   email: string,
   displayName?: string
 ) {
+  if (useLocalSqlite()) return sqliteUpsertUserRecord(uid, email, displayName);
   try {
     const res = await db
       .insert(users)
@@ -324,6 +361,7 @@ export async function upsertUserRecord(
 }
 
 export async function getUserPreferences(uid: string): Promise<Record<string, unknown>> {
+  if (useLocalSqlite()) return sqliteGetUserPreferences(uid);
   try {
     const rows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     return rows[0]?.preferencesJson ?? {};
@@ -338,6 +376,7 @@ export async function saveUserPreferences(
   email: string,
   preferences: Record<string, unknown>
 ) {
+  if (useLocalSqlite()) return sqliteSaveUserPreferences(uid, email, preferences);
   try {
     const res = await db
       .insert(users)
@@ -362,6 +401,7 @@ export async function saveUserPreferences(
 }
 
 export async function getUserPlaylists(uid: string) {
+  if (useLocalSqlite()) return sqliteGetUserPlaylists(uid);
   try {
     await ensureCatalogSeeded();
     const userPlaylists = await db
@@ -371,35 +411,7 @@ export async function getUserPlaylists(uid: string) {
       .orderBy(desc(playlists.createdAt));
 
     if (userPlaylists.length === 0) {
-      // Seed one clean starter playlist per user
-      const allTracks = await getCatalogTracks();
-      const firstAlbumCover = allTracks[0]?.album.coverUrl ?? '/src/assets/images/album_nocturne_amber_1794838682251.jpg';
-      const created = await db
-        .insert(playlists)
-        .values({
-          userUid: uid,
-          title: 'Late Night Reference',
-          description: 'Curated EBU R128 reference tracks for uninterrupted listening.',
-          sourceService: 'gors',
-          coverUrl: firstAlbumCover,
-        })
-        .returning();
-
-      const starterIds = allTracks.slice(0, 4).map((t) => t.id);
-      for (let i = 0; i < starterIds.length; i++) {
-        await db.insert(playlistTracks).values({
-          playlistId: created[0].id,
-          trackId: starterIds[i],
-          position: i,
-        });
-      }
-
-      return [
-        {
-          ...created[0],
-          trackIds: starterIds,
-        },
-      ];
+      return [];
     }
 
     const result = [];
@@ -430,6 +442,7 @@ export async function createPlaylistRecord(params: {
   coverUrl: string;
   trackIds: number[];
 }) {
+  if (useLocalSqlite()) return sqliteCreatePlaylistRecord(params);
   try {
     const inserted = await db
       .insert(playlists)
@@ -462,6 +475,7 @@ export async function createPlaylistRecord(params: {
 }
 
 export async function addTrackToPlaylistRecord(playlistId: number, trackId: number) {
+  if (useLocalSqlite()) return sqliteAddTrackToPlaylistRecord(playlistId, trackId);
   try {
     const existing = await db
       .select()
@@ -489,6 +503,7 @@ export async function recordPlayEvent(params: {
   lufsApplied: number;
   scrobbleTarget?: string;
 }) {
+  if (useLocalSqlite()) return sqliteRecordPlayEvent(params);
   try {
     const inserted = await db
       .insert(playHistory)
@@ -509,6 +524,7 @@ export async function recordPlayEvent(params: {
 }
 
 export async function getListeningStats(uid: string) {
+  if (useLocalSqlite()) return sqliteGetListeningStats(uid);
   try {
     const historyRows = await db
       .select({
@@ -602,6 +618,7 @@ export async function createSyncJob(params: {
   status?: string;
   result?: Record<string, unknown>;
 }) {
+  if (useLocalSqlite()) return sqliteCreateSyncJob(params);
   try {
     const res = await db
       .insert(syncJobs)
@@ -626,6 +643,10 @@ export async function updateSyncJobStatus(
   status: string,
   result: Record<string, unknown>
 ) {
+  if (useLocalSqlite()) {
+    sqliteUpdateSyncJobStatus(jobId, status, result);
+    return;
+  }
   try {
     await db
       .update(syncJobs)
@@ -647,6 +668,7 @@ export async function createUploadedTrackRecord(params: {
   durationSec: number;
   fileHash: string;
 }) {
+  if (useLocalSqlite()) return sqliteCreateUploadedTrackRecord(params);
   try {
     const res = await db
       .insert(uploadedTracks)
@@ -670,6 +692,7 @@ export async function createUploadedTrackRecord(params: {
 }
 
 export async function getUploadedTracks(uid: string) {
+  if (useLocalSqlite()) return sqliteGetUploadedTracks(uid);
   try {
     return await db
       .select()
@@ -683,6 +706,9 @@ export async function getUploadedTracks(uid: string) {
 }
 
 export async function checkSchemaReadiness(): Promise<number> {
+  if (useLocalSqlite()) {
+    return sqliteGetCatalogTracks().length;
+  }
   const res = await db.execute(sql`SELECT COUNT(*)::int AS cnt FROM tracks`);
   return Number((res.rows[0] as { cnt?: number })?.cnt ?? 0);
 }

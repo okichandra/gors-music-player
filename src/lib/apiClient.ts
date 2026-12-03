@@ -2,6 +2,17 @@ import { auth } from './firebase';
 
 const SESSION_KEY = 'gors_guest_session_id';
 
+// In-memory local session bearer token (never persisted in localStorage/sessionStorage)
+let localSessionToken: string | null = null;
+
+export function setLocalAuthToken(token: string | null): void {
+  localSessionToken = token;
+}
+
+export function getLocalAuthToken(): string | null {
+  return localSessionToken;
+}
+
 function getGuestSessionId(): string {
   try {
     let id = localStorage.getItem(SESSION_KEY);
@@ -21,18 +32,27 @@ export async function gorsFetch<T>(url: string, init: RequestInit = {}): Promise
     headers.set('Content-Type', 'application/json');
   }
   headers.set('X-Gors-Session', getGuestSessionId());
+  headers.set('X-Requested-With', 'GORS');
 
-  const user = auth.currentUser;
-  if (user) {
-    try {
-      const token = await user.getIdToken();
-      headers.set('Authorization', `Bearer ${token}`);
-    } catch {
-      // Fallback to guest session if token refresh fails
+  if (localSessionToken) {
+    headers.set('Authorization', `Bearer ${localSessionToken}`);
+  } else {
+    const user = auth.currentUser;
+    if (user) {
+      try {
+        const token = await user.getIdToken();
+        headers.set('Authorization', `Bearer ${token}`);
+      } catch {
+        // Fallback to guest session or cookie if token refresh fails
+      }
     }
   }
 
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'same-origin',
+    headers,
+  });
   if (!res.ok) {
     const text = await res.text();
     let msg = `Request failed (${res.status})`;

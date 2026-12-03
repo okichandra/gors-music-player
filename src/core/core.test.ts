@@ -11,7 +11,11 @@ import {
   computePlaybackPitchRate,
   findActiveLyricIndex,
   formatTimecode,
+  computeLyricLineState,
+  getLyricLineVisualParams,
 } from './audioMath';
+import { MemorySearchCache, extractYouTubeDurationSec } from './searchCache';
+import { hashPassword, verifyPassword, isValidEmail } from '../server/localAuth';
 import {
   signStreamToken,
   verifyStreamToken,
@@ -19,6 +23,7 @@ import {
   RateLimiter,
 } from './security';
 import { parsePlaylistImportInput } from './playlistParser';
+import { hashVideoIdToTrackId, youtubeItemToTrackDTO } from './youtubeTrack';
 
 const sampleCatalog: TrackMatchCandidate[] = [
   {
@@ -97,16 +102,58 @@ test('Tempo and pitch calculations respect preservePitch flag', () => {
   assert.equal(vinylStyle.detuneCents, 0);
 });
 
-test('Synced lyrics lookup and timecode formatting', () => {
+test('Synced lyrics lookup, character progress, and moving blur visual parameters', () => {
   const lines = [
     { timeSec: 5, text: 'First line' },
-    { timeSec: 12.5, text: 'Second line' },
-    { timeSec: 24, text: 'Third line' },
+    { timeSec: 15, text: 'Second line' },
+    { timeSec: 25, text: 'Third line' },
   ];
   assert.equal(findActiveLyricIndex(lines, 2), -1);
-  assert.equal(findActiveLyricIndex(lines, 13), 1);
+  assert.equal(findActiveLyricIndex(lines, 15), 1);
   assert.equal(findActiveLyricIndex(lines, 30), 2);
   assert.equal(formatTimecode(125), '2:05');
+
+  const progressMid = computeLyricLineState(lines, 20, 40);
+  assert.equal(progressMid.activeIndex, 1);
+  assert.equal(progressMid.lineProgress, 0.5);
+
+  const activeVisual = getLyricLineVisualParams(1, 1, true);
+  assert.equal(activeVisual.isActive, true);
+  assert.equal(activeVisual.blurPx, 0);
+  assert.equal(activeVisual.opacity, 1);
+
+  const neighborVisual = getLyricLineVisualParams(0, 1, true);
+  assert.equal(neighborVisual.isActive, false);
+  assert.ok(neighborVisual.blurPx > 0);
+  assert.ok(neighborVisual.opacity < 0.6);
+});
+
+test('MemorySearchCache normalizes keys, expires TTL entries, and evicts oldest on capacity', () => {
+  const cache = new MemorySearchCache<string>(2, 1000);
+  cache.set('  Amber   Glass ', 'res1', 1000);
+  assert.equal(cache.get('amber glass', 1500), 'res1');
+  assert.equal(cache.get('amber glass', 2500), null); // Expired
+
+  cache.set('q1', 'a', 3000);
+  cache.set('q2', 'b', 3001);
+  cache.set('q3', 'c', 3002); // Evicts q1
+  assert.equal(cache.get('q1', 3005), null);
+  assert.equal(cache.get('q2', 3005), 'b');
+  assert.equal(cache.get('q3', 3005), 'c');
+});
+
+test('YouTube ISO-8601 duration parser converts PT#M#S to seconds', () => {
+  assert.equal(extractYouTubeDurationSec('PT3M42S'), 222);
+  assert.equal(extractYouTubeDurationSec('PT1H2M5S'), 3725);
+  assert.equal(extractYouTubeDurationSec('invalid'), 180);
+});
+
+test('Local scrypt password hashing verifies matching password and rejects wrong password', () => {
+  const hash = hashPassword('study1234');
+  assert.equal(verifyPassword('study1234', hash), true);
+  assert.equal(verifyPassword('wrongpass', hash), false);
+  assert.equal(isValidEmail('student@example.edu'), true);
+  assert.equal(isValidEmail('bad-email'), false);
 });
 
 test('Signed stream URLs verify valid tokens and reject tampered or expired tokens', () => {
@@ -148,4 +195,22 @@ test('Playlist import parser detects Spotify URL, YouTube Music URL, and M3U lin
   const m3u = parsePlaylistImportInput('Kaelen Voss - Amber Glass\nSoren Lindqvist - Fjord Drift');
   assert.equal(m3u.sourceService, 'm3u');
   assert.equal(m3u.tracks.length, 2);
+});
+
+test('youtubeItemToTrackDTO produces playable TrackDTO with YouTube video ID and deterministic ID', () => {
+  const dto = youtubeItemToTrackDTO({
+    videoId: 'dQw4w9WgXcQ',
+    title: 'Never Gonna Give You Up',
+    artistName: 'Rick Astley',
+    channelTitle: 'Rick Astley',
+    thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    durationSec: 213,
+  });
+
+  assert.equal(dto.id, hashVideoIdToTrackId('dQw4w9WgXcQ'));
+  assert.equal(dto.youtubeVideoId, 'dQw4w9WgXcQ');
+  assert.equal(dto.isrc, 'YT:dQw4w9WgXcQ');
+  assert.equal(dto.title, 'Never Gonna Give You Up');
+  assert.equal(dto.artist.name, 'Rick Astley');
+  assert.equal(dto.durationSec, 213);
 });

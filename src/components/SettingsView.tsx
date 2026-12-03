@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowUp, Save } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowUp, Database, Radio, Save } from 'lucide-react';
 import { gorsFetch } from '../lib/apiClient';
 import {
   BACKGROUND_STYLE_NAMES,
@@ -11,21 +11,64 @@ import {
   setDoubleTapSeekSec,
   setDynamicColorEnabled,
   setDynamicColorIntensity,
+  setHideVideoPlayer,
   setLenisLerp,
   setLenisSmoothScroll,
+  setLyricsMovingBlur,
   setPlayerStyle,
   setSwipeSeekGesture,
+  setYoutubeAudioQuality,
+  setYoutubeStreamingEnabled,
   toggleSimulatedBlockedProvider,
   type BackgroundStyleId,
   type PlayerStyleId,
 } from '../store/customizationSlice';
 import { useAppDispatch, useAppSelector } from '../store/store';
 
+interface YouTubeStatusResponse {
+  apiKeyConfigured: boolean;
+  streamingProvider: string;
+  hideVideoPlayerDefault: boolean;
+  fallbackEngine: string;
+}
+
+interface LocalDbInfoResponse {
+  engine: string;
+  driver: string;
+  mode: string;
+  dbPath: string;
+  registeredAccounts: number;
+  catalogTracks: number;
+  playlists: number;
+  tables: string[];
+}
+
 export const SettingsView: React.FC = () => {
   const dispatch = useAppDispatch();
   const custom = useAppSelector((s) => s.customization);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [ytStatus, setYtStatus] = useState<YouTubeStatusResponse | null>(null);
+  const [dbInfo, setDbInfo] = useState<LocalDbInfoResponse | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    gorsFetch<YouTubeStatusResponse>('/api/youtube/status')
+      .then((res) => {
+        if (active) setYtStatus(res);
+      })
+      .catch(() => {});
+
+    gorsFetch<LocalDbInfoResponse>('/api/system/db-info')
+      .then((res) => {
+        if (active) setDbInfo(res);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSavePreferences = async () => {
     setSaving(true);
@@ -35,7 +78,7 @@ export const SettingsView: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify({ preferences: custom }),
       });
-      setStatus('Preferences saved to Cloud SQL.');
+      setStatus('Preferences saved to local SQLite database.');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Unable to save preferences');
     } finally {
@@ -51,7 +94,7 @@ export const SettingsView: React.FC = () => {
             Customization & Engine Settings
           </h1>
           <p className="mt-1 text-xs text-[#939BA6]">
-            Tune dynamic album-art theming, player layouts, gestures, Lenis scroll physics, and ISRC provider routing.
+            Configure YouTube Data API audio streaming, local database persistence, appearance, gestures, and ISRC routing.
           </p>
         </div>
 
@@ -70,10 +113,129 @@ export const SettingsView: React.FC = () => {
       {status && <p className="text-xs text-[#F1F3F5]">{status}</p>}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* YouTube Data API Streaming Configuration (server-side key only, hidden video mode) */}
+        <section className="rounded-xl border border-white/8 bg-[#14181F] p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold text-[#F1F3F5] flex items-center gap-2">
+              <Radio className="h-4 w-4 text-[#939BA6]" aria-hidden="true" />
+              <span>YouTube Data API Streaming</span>
+            </h2>
+            <span className="text-[11px] font-mono-tabular text-[#939BA6]">
+              {ytStatus?.apiKeyConfigured ? 'API Key Ready' : 'API Key Required'}
+            </span>
+          </div>
+
+          <p className="text-xs leading-relaxed text-[#939BA6]">
+            Streams search results through the YouTube Data API v3 server proxy while keeping the video frame hidden for distraction-free audio playback.
+          </p>
+
+          <label className="flex items-center justify-between text-xs text-[#F1F3F5]">
+            <span>Use YouTube Data API for streaming</span>
+            <input
+              type="checkbox"
+              aria-label="Use YouTube Data API for streaming"
+              checked={custom.youtubeStreamingEnabled}
+              onChange={(e) => dispatch(setYoutubeStreamingEnabled(e.target.checked))}
+            />
+          </label>
+
+          <label className="flex items-center justify-between text-xs text-[#F1F3F5]">
+            <span>Hide video player (audio-only mode)</span>
+            <input
+              type="checkbox"
+              aria-label="Hide video player (audio-only mode)"
+              checked={custom.hideVideoPlayer}
+              onChange={(e) => dispatch(setHideVideoPlayer(e.target.checked))}
+            />
+          </label>
+
+          <label className="flex items-center justify-between text-xs text-[#939BA6]">
+            <span>Stream audio profile</span>
+            <select
+              aria-label="YouTube audio stream profile"
+              value={custom.youtubeAudioQuality}
+              onChange={(e) =>
+                dispatch(
+                  setYoutubeAudioQuality(
+                    e.target.value as 'bestaudio' | 'balanced' | 'datasaver'
+                  )
+                )
+              }
+              className="rounded-lg border border-white/10 bg-[#0B0D10] px-2.5 py-1.5 text-xs text-[#F1F3F5]"
+            >
+              <option value="bestaudio">Best Audio (Opus / 256 kbps)</option>
+              <option value="balanced">Balanced (160 kbps)</option>
+              <option value="datasaver">Data Saver (96 kbps)</option>
+            </select>
+          </label>
+
+          <label className="flex items-center justify-between text-xs text-[#F1F3F5]">
+            <span>Moving blur &amp; character-follow lyrics</span>
+            <input
+              type="checkbox"
+              aria-label="Moving blur and character-follow lyrics"
+              checked={custom.lyricsMovingBlur}
+              onChange={(e) => dispatch(setLyricsMovingBlur(e.target.checked))}
+            />
+          </label>
+        </section>
+
+        {/* Local Personal Database Configuration */}
+        <section className="rounded-xl border border-white/8 bg-[#14181F] p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold text-[#F1F3F5] flex items-center gap-2">
+              <Database className="h-4 w-4 text-[#939BA6]" aria-hidden="true" />
+              <span>Local Personal Database</span>
+            </h2>
+            <span className="text-[11px] font-mono-tabular text-[#939BA6]">
+              {dbInfo?.mode === 'local' ? 'Active Local' : 'Local Ready'}
+            </span>
+          </div>
+
+          <div className="divide-y divide-white/[0.06] text-xs">
+            <div className="flex items-center justify-between py-2">
+              <span className="text-[#939BA6]">Database Type</span>
+              <span className="font-medium text-[#F1F3F5]">
+                {dbInfo?.engine ?? 'SQLite 3 (Embedded Local)'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-[#939BA6]">Driver</span>
+              <span className="font-mono-tabular text-[#F1F3F5]">
+                {dbInfo?.driver ?? 'Node.js node:sqlite'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2 gap-3">
+              <span className="text-[#939BA6] shrink-0">Storage File</span>
+              <span className="font-mono-tabular text-[#F1F3F5] truncate">
+                {dbInfo?.dbPath ?? './data/gors-local.db'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-[#939BA6]">Registered Accounts</span>
+              <span className="font-mono-tabular text-[#F1F3F5]">
+                {dbInfo?.registeredAccounts ?? 0}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-[#939BA6]">Playlists / Tracks</span>
+              <span className="font-mono-tabular text-[#F1F3F5]">
+                {dbInfo ? `${dbInfo.playlists} playlists · ${dbInfo.catalogTracks} tracks` : 'Local'}
+              </span>
+            </div>
+          </div>
+
+          {dbInfo?.tables && (
+            <p className="text-[11px] leading-relaxed text-[#939BA6]">
+              Tables: {dbInfo.tables.join(', ')}
+            </p>
+          )}
+        </section>
+
         {/* Dynamic Color & Theme */}
         <section className="rounded-xl border border-white/8 bg-[#14181F] p-6 space-y-4">
           <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
-            Interface & Dynamic Colors
+            Interface &amp; Dynamic Colors
           </h2>
 
           <label className="flex items-center justify-between text-xs text-[#F1F3F5]">
@@ -151,7 +313,7 @@ export const SettingsView: React.FC = () => {
         {/* Gestures & Motion */}
         <section className="rounded-xl border border-white/8 bg-[#14181F] p-6 space-y-4">
           <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
-            Gestures, Animation & Lenis Scroll
+            Gestures, Animation &amp; Lenis Scroll
           </h2>
 
           <label className="flex items-center justify-between text-xs text-[#F1F3F5]">
@@ -177,7 +339,7 @@ export const SettingsView: React.FC = () => {
           </label>
 
           <label className="flex items-center justify-between text-xs text-[#939BA6]">
-            <span>GSAP & UI motion profile</span>
+            <span>GSAP &amp; UI motion profile</span>
             <select
               value={custom.animationSpeed}
               onChange={(e) =>
@@ -222,7 +384,7 @@ export const SettingsView: React.FC = () => {
         <section className="md:col-span-2 rounded-xl border border-white/8 bg-[#14181F] p-6 space-y-4">
           <div>
             <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
-              ISRC Provider Priority & Region-Block Fallback
+              ISRC Provider Priority &amp; Region-Block Fallback
             </h2>
             <p className="mt-1 text-xs text-[#939BA6]">
               If a track fails or is region-blocked on the top provider, GORS automatically resolves the exact recording via ISRC on the next available service.
