@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { MemorySearchCache } from '../core/searchCache';
 import { gorsFetch } from '../lib/apiClient';
 import type {
+  YouTubeArtistCard,
   YouTubeSearchResponse,
   YouTubeSearchTrackItem,
 } from '../server/youtubeDataApi';
@@ -10,6 +11,7 @@ const clientSearchCache = new MemorySearchCache<YouTubeSearchResponse>(50, 5 * 6
 
 export interface UseYouTubeSearchResult {
   results: YouTubeSearchTrackItem[];
+  artists: YouTubeArtistCard[];
   suggestions: string[];
   loading: boolean;
   error: string | null;
@@ -26,6 +28,7 @@ export function useYouTubeSearch(
   debounceMs: number = 320
 ): UseYouTubeSearchResult {
   const [results, setResults] = useState<YouTubeSearchTrackItem[]>([]);
+  const [artists, setArtists] = useState<YouTubeArtistCard[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +43,6 @@ export function useYouTubeSearch(
   const executeQuery = useCallback(async (rawQuery: string) => {
     const clean = rawQuery.trim();
 
-    // Cancel any previous in-flight request before issuing a new one
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -50,16 +52,17 @@ export function useYouTubeSearch(
       setLoading(false);
       setError(null);
       setResults([]);
+      setArtists([]);
       setSuggestions([]);
       setCacheHit(false);
       setHasSearched(false);
       return;
     }
 
-    // Check client in-memory cache first
     const cached = clientSearchCache.get(clean);
     if (cached) {
       setResults(cached.items);
+      setArtists(cached.artists ?? []);
       setSuggestions(cached.suggestions);
       setSource(cached.source);
       setApiKeyConfigured(cached.apiKeyConfigured);
@@ -90,6 +93,7 @@ export function useYouTubeSearch(
         clientSearchCache.set(clean, data);
       }
       setResults(data.items);
+      setArtists(data.artists ?? []);
       setSuggestions(data.suggestions);
       setSource(data.source);
       setApiKeyConfigured(data.apiKeyConfigured);
@@ -120,7 +124,6 @@ export function useYouTubeSearch(
 
     const clean = query.trim();
 
-    // Immediately abort any still-running older request when user types a new character
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -130,16 +133,17 @@ export function useYouTubeSearch(
       setLoading(false);
       setError(null);
       setResults([]);
+      setArtists([]);
       setSuggestions([]);
       setCacheHit(false);
       setHasSearched(false);
       return;
     }
 
-    // Serve from in-memory cache immediately without waiting for debounce
     const cached = clientSearchCache.get(clean);
     if (cached) {
       setResults(cached.items);
+      setArtists(cached.artists ?? []);
       setSuggestions(cached.suggestions);
       setSource(cached.source);
       setApiKeyConfigured(cached.apiKeyConfigured);
@@ -163,7 +167,6 @@ export function useYouTubeSearch(
     };
   }, [query, debounceMs, executeQuery]);
 
-  // Abort on unmount
   useEffect(() => {
     return () => {
       if (abortRef.current) {
@@ -189,6 +192,7 @@ export function useYouTubeSearch(
 
   return {
     results,
+    artists,
     suggestions,
     loading,
     error,

@@ -1,16 +1,22 @@
 import React, { useEffect, useRef } from 'react';
 import { ytAudioBridge } from '../audio/ytAudioBridge';
+import { youtubeItemToTrackDTO } from '../core/youtubeTrack';
+import { gorsFetch } from '../lib/apiClient';
+import type { YouTubeSearchResponse } from '../server/youtubeDataApi';
 import {
+  setCurrentTrack,
   setIsBuffering,
   setIsPlaying,
   setPlaybackProgress,
   setResolutionMeta,
+  upsertExternalTrack,
   type TrackDTO,
 } from '../store/playerSlice';
 import { useAppDispatch, useAppSelector } from '../store/store';
 
 interface YTPlayerInstance {
   loadVideoById: (videoId: string) => void;
+  cueVideoById: (videoId: string) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   seekTo: (seconds: number, allowSeekAhead: boolean) => void;
@@ -66,8 +72,8 @@ const YT_ERROR_MESSAGES: Record<number, string> = {
 };
 
 /**
- * Mounts YouTube IFrame Player API in an off-screen audio-only container when
- * `hideVideoPlayer` is enabled, driving playback state, progress, and events.
+ * Mounts YouTube IFrame Player API in an audio-only container positioned within
+ * viewport bounds (non-throttled on mobile browsers) when `hideVideoPlayer` is enabled.
  */
 export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
   currentTrack,
@@ -89,6 +95,11 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
     videoId: string;
     opts?: { volume?: number; muted?: boolean; speed?: number };
   } | null>(null);
+  const fallbackAttemptedRef = useRef<Set<string>>(new Set());
+
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
+
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
 
@@ -135,7 +146,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         } catch {
           // Ignore transient player polling
         }
-      }, 250);
+      }, 300);
     };
 
     const applyOpts = (
@@ -157,25 +168,68 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
       }
     };
 
-    const ensurePlayerCreated = (initialVideoId?: string) => {
-      if (cancelled || !containerRef.current || !window.YT?.Player) return;
+    const tryFallbackEmbed = async (failedTrack: TrackDTO) => {
+      const failedVideoId = failedTrack.youtubeVideoId;
+      if (!failedVideoId || fallbackAttemptedRef.current.has(failedVideoId)) {
+        return false;
+      }
+      fallbackAttemptedRef.current.add(failedVideoId);
+
+      try {
+        const q = `${failedTrack.title} ${failedTrack.artist.name} audio`.trim();
+        const res = await gorsFetch<YouTubeSearchResponse>(
+          `/api/youtube/search?q=${encodeURIComponent(q)}&maxResults=5`
+        );
+        const alt = res.items.find(
+          (item) => item.videoId && item.videoId !== failedVideoId
+        );
+        if (!alt || cancelled) return false;
+
+        fallbackAttemptedRef.current.add(alt.videoId);
+        const altTrack = youtubeItemToTrackDTO(alt);
+        dispatch(upsertExternalTrack(altTrack));
+        dispatch(setCurrentTrack({ trackId: altTrack.id, autoPlay: true }));
+        dispatch(
+          setResolutionMeta({
+            provider: 'youtube_data_api',
+            notice: 'Switched to embeddable audio version',
+          })
+        );
+
+        if (playerRef.current && readyRef.current) {
+          applyOpts(playerRef.current);
+          playerRef.current.loadVideoById(alt.videoId);
+          playerRef.current.playVideo();
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const ensurePlayerCreated = (initialVideoId: string) => {
+      if (cancelled || !containerRef.current || !window.YT?.Player || !initialVideoId) return;
       if (playerRef.current) return;
 
+      const playerVars: Record<string, number | string> = {
+        autoplay: 1,
+        controls: 0,
+        disablekb: 1,
+        fs: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        rel: 0,
+        enablejsapi: 1,
+      };
+      if (window.location.protocol === 'https:') {
+        playerVars.origin = window.location.origin;
+      }
+
       playerRef.current = new window.YT.Player(containerRef.current, {
-        height: '1',
-        width: '1',
-        videoId: initialVideoId || undefined,
-        playerVars: {
-          autoplay: 1,
-          controls: 0,
-          disablekb: 1,
-          fs: 0,
-          modestbranding: 1,
-          playsinline: 1,
-          rel: 0,
-          enablejsapi: 1,
-          origin: window.location.origin,
-        },
+        height: '120',
+        width: '120',
+        videoId: initialVideoId,
+        playerVars,
         events: {
           onReady: () => {
             if (cancelled || !playerRef.current) return;
@@ -185,9 +239,11 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
               const cmd = pendingCommandRef.current;
               pendingCommandRef.current = null;
               applyOpts(playerRef.current, cmd.opts);
-              playerRef.current.loadVideoById(cmd.videoId);
+              if (cmd.videoId !== initialVideoId) {
+                playerRef.current.loadVideoById(cmd.videoId);
+              }
               playerRef.current.playVideo();
-            } else if (initialVideoId) {
+            } else {
               playerRef.current.playVideo();
             }
           },
@@ -195,20 +251,16 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
             if (cancelled) return;
             const state = event.data;
             if (state === 1) {
-              // PLAYING
               dispatch(setIsBuffering(false));
               dispatch(setIsPlaying(true));
               startProgressTimer();
             } else if (state === 3) {
-              // BUFFERING
               dispatch(setIsBuffering(true));
             } else if (state === 2) {
-              // PAUSED
               dispatch(setIsBuffering(false));
               dispatch(setIsPlaying(false));
               clearProgressTimer();
             } else if (state === 0) {
-              // ENDED
               clearProgressTimer();
               dispatch(setIsBuffering(false));
               dispatch(setIsPlaying(false));
@@ -217,6 +269,31 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
           },
           onError: (event) => {
             clearProgressTimer();
+            const failedTrack = currentTrackRef.current;
+            const shouldTryFallback =
+              failedTrack?.youtubeVideoId &&
+              (event.data === 101 ||
+                event.data === 150 ||
+                event.data === 100 ||
+                event.data === 5);
+
+            if (shouldTryFallback && failedTrack) {
+              void tryFallbackEmbed(failedTrack).then((switched) => {
+                if (switched || cancelled) return;
+                dispatch(setIsBuffering(false));
+                dispatch(setIsPlaying(false));
+                dispatch(
+                  setResolutionMeta({
+                    provider: 'youtube_data_api',
+                    notice:
+                      YT_ERROR_MESSAGES[event.data] ||
+                      `YouTube playback error (code ${event.data}).`,
+                  })
+                );
+              });
+              return;
+            }
+
             dispatch(setIsBuffering(false));
             dispatch(setIsPlaying(false));
             dispatch(
@@ -234,7 +311,9 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
 
     const loadScriptIfNeeded = () => {
       if (window.YT?.Player) {
-        ensurePlayerCreated(pendingCommandRef.current?.videoId);
+        if (pendingCommandRef.current?.videoId) {
+          ensurePlayerCreated(pendingCommandRef.current.videoId);
+        }
         return;
       }
 
@@ -242,7 +321,9 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         const prevReady = window.onYouTubeIframeAPIReady;
         window.onYouTubeIframeAPIReady = () => {
           if (prevReady) prevReady();
-          ensurePlayerCreated(pendingCommandRef.current?.videoId);
+          if (pendingCommandRef.current?.videoId) {
+            ensurePlayerCreated(pendingCommandRef.current.videoId);
+          }
         };
         const tag = document.createElement('script');
         tag.id = 'gors-yt-iframe-api';
@@ -260,18 +341,22 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         };
         document.head.appendChild(tag);
       } else {
-        // Script already injected and still loading; wait until window.YT.Player becomes ready
         scriptWaitTimer = window.setInterval(() => {
           if (window.YT?.Player) {
             if (scriptWaitTimer !== null) {
               window.clearInterval(scriptWaitTimer);
               scriptWaitTimer = null;
             }
-            ensurePlayerCreated(pendingCommandRef.current?.videoId);
+            if (pendingCommandRef.current?.videoId) {
+              ensurePlayerCreated(pendingCommandRef.current.videoId);
+            }
           }
         }, 120);
       }
     };
+
+    // Preload script only (without invalid empty videoId) so YT.Player is ready synchronously on first tap
+    loadScriptIfNeeded();
 
     ytAudioBridge.register({
       loadAndPlay: (videoId, opts) => {
@@ -317,7 +402,11 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         }
       },
       setPlaybackRate: (rate) => {
-        if (playerRef.current && readyRef.current && typeof playerRef.current.setPlaybackRate === 'function') {
+        if (
+          playerRef.current &&
+          readyRef.current &&
+          typeof playerRef.current.setPlaybackRate === 'function'
+        ) {
           playerRef.current.setPlaybackRate(rate);
         }
       },
@@ -350,7 +439,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
       aria-hidden="true"
       className={
         hideVideoPlayer
-          ? 'fixed -left-[9999px] -top-[9999px] h-px w-px overflow-hidden opacity-0 pointer-events-none'
+          ? 'fixed bottom-1 right-1 -z-20 h-16 w-16 overflow-hidden opacity-[0.004] pointer-events-none'
           : 'fixed bottom-20 right-4 z-20 h-28 w-48 overflow-hidden rounded-lg border border-white/10 bg-[#0B0D10]'
       }
     >

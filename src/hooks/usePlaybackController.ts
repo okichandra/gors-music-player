@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useStore } from 'react-redux';
 import { gorsAudio } from '../audio/gorsAudioEngine';
 import { ytAudioBridge } from '../audio/ytAudioBridge';
 import { gorsFetch } from '../lib/apiClient';
@@ -14,7 +15,7 @@ import {
   upsertExternalTrack,
   type TrackDTO,
 } from '../store/playerSlice';
-import { useAppDispatch, useAppSelector } from '../store/store';
+import { useAppDispatch, useAppSelector, type RootState } from '../store/store';
 
 function hasYouTubeStream(track: TrackDTO | null | undefined, ytEnabled: boolean): boolean {
   if (!track || !ytEnabled) return false;
@@ -23,67 +24,89 @@ function hasYouTubeStream(track: TrackDTO | null | undefined, ytEnabled: boolean
 
 export function usePlaybackController() {
   const dispatch = useAppDispatch();
-  const player = useAppSelector((s) => s.player);
-  const customization = useAppSelector((s) => s.customization);
+  const store = useStore<RootState>();
 
-  const playerRef = useRef(player);
-  playerRef.current = player;
-  const customRef = useRef(customization);
-  customRef.current = customization;
+  // Subscribe only to low-frequency fields so currentTimeSec ticks do NOT re-render App
+  const catalog = useAppSelector((s) => s.player.catalog);
+  const currentTrackId = useAppSelector((s) => s.player.currentTrackId);
+  const volume = useAppSelector((s) => s.player.volume);
+  const muted = useAppSelector((s) => s.player.muted);
+  const speed = useAppSelector((s) => s.player.speed);
+  const r128Enabled = useAppSelector((s) => s.player.r128Enabled);
+  const targetLufs = useAppSelector((s) => s.player.targetLufs);
+  const pitchSemitones = useAppSelector((s) => s.player.pitchSemitones);
+  const preservePitch = useAppSelector((s) => s.player.preservePitch);
+  const eqBandsDb = useAppSelector((s) => s.player.eqBandsDb);
+  const spatialWidth = useAppSelector((s) => s.player.spatialWidth);
+  const youtubeStreamingEnabled = useAppSelector(
+    (s) => s.customization.youtubeStreamingEnabled
+  );
 
   // Synchronous lookup map avoids stale-closure misses when playing newly searched YouTube tracks
   const trackLookupRef = useRef<Map<number, TrackDTO>>(new Map());
-  for (const t of player.catalog) {
-    trackLookupRef.current.set(t.id, t);
-  }
+  useMemo(() => {
+    for (const t of catalog) {
+      trackLookupRef.current.set(t.id, t);
+    }
+  }, [catalog]);
 
   const loggedTrackPlayRef = useRef<number | null>(null);
-  const preloadedNextForRef = useRef<number | null>(null);
 
-  const currentTrack: TrackDTO | null =
-    (player.currentTrackId !== null
-      ? trackLookupRef.current.get(player.currentTrackId) ??
-        player.catalog.find((t) => t.id === player.currentTrackId)
-      : null) ?? null;
+  const currentTrack: TrackDTO | null = useMemo(() => {
+    if (currentTrackId === null) return null;
+    return (
+      trackLookupRef.current.get(currentTrackId) ??
+      catalog.find((t) => t.id === currentTrackId) ??
+      null
+    );
+  }, [currentTrackId, catalog]);
 
-  const getNextTrackId = useCallback((direction: 1 | -1): number | null => {
-    const { queue, currentTrackId, shuffle, repeatMode } = playerRef.current;
-    if (!queue.length) return null;
-    if (repeatMode === 'one' && direction === 1) return currentTrackId;
+  const getNextTrackId = useCallback(
+    (direction: 1 | -1): number | null => {
+      const { queue, currentTrackId: curId, shuffle, repeatMode } = store.getState().player;
+      if (!queue.length) return null;
+      if (repeatMode === 'one' && direction === 1) return curId;
 
-    if (shuffle && queue.length > 1) {
-      const candidates = queue.filter((id) => id !== currentTrackId);
-      return candidates[Math.floor(Math.random() * candidates.length)] ?? queue[0];
-    }
+      if (shuffle && queue.length > 1) {
+        const candidates = queue.filter((id) => id !== curId);
+        return candidates[Math.floor(Math.random() * candidates.length)] ?? queue[0];
+      }
 
-    const idx = currentTrackId ? queue.indexOf(currentTrackId) : -1;
-    if (idx === -1) return queue[0];
-    const nextIdx = idx + direction;
-    if (nextIdx >= queue.length) {
-      return repeatMode === 'all' ? queue[0] : null;
-    }
-    if (nextIdx < 0) {
-      return repeatMode === 'all' ? queue[queue.length - 1] : queue[0];
-    }
-    return queue[nextIdx];
-  }, []);
+      const idx = curId ? queue.indexOf(curId) : -1;
+      if (idx === -1) return queue[0];
+      const nextIdx = idx + direction;
+      if (nextIdx >= queue.length) {
+        return repeatMode === 'all' ? queue[0] : null;
+      }
+      if (nextIdx < 0) {
+        return repeatMode === 'all' ? queue[queue.length - 1] : queue[0];
+      }
+      return queue[nextIdx];
+    },
+    [store]
+  );
 
   const playTrack = useCallback(
     async (track: TrackDTO) => {
-      const state = playerRef.current;
-      const custom = customRef.current;
+      const state = store.getState().player;
+      const custom = store.getState().customization;
 
-      // Immediately register synchronously so subsequent play/seek calls see the active track
+      // Register synchronously so subsequent play/seek calls see the active track
       trackLookupRef.current.set(track.id, track);
       dispatch(upsertExternalTrack(track));
       dispatch(setCurrentTrack({ trackId: track.id, autoPlay: true }));
       dispatch(setIsBuffering(true));
       loggedTrackPlayRef.current = null;
-      preloadedNextForRef.current = null;
 
       if (hasYouTubeStream(track, custom.youtubeStreamingEnabled)) {
-        // Stop local synthesized/file engine so it never overlaps YouTube audio
-        await gorsAudio.pause();
+        // Trigger YouTube IFrame load/play synchronously before any await so mobile user gesture stays active
+        ytAudioBridge.loadAndPlay(track.youtubeVideoId!, {
+          volume: state.volume,
+          muted: state.muted,
+          speed: state.speed,
+        });
+
+        void gorsAudio.pause();
 
         dispatch(
           setResolutionMeta({
@@ -94,13 +117,6 @@ export function usePlaybackController() {
           })
         );
 
-        ytAudioBridge.loadAndPlay(track.youtubeVideoId!, {
-          volume: state.volume,
-          muted: state.muted,
-          speed: state.speed,
-        });
-
-        // Best-effort metadata persistence in local SQLite for playlists & stats
         void gorsFetch('/api/youtube/track', {
           method: 'POST',
           body: JSON.stringify({
@@ -169,14 +185,14 @@ export function usePlaybackController() {
         dispatch(setIsBuffering(false));
       }
     },
-    [dispatch]
+    [dispatch, store]
   );
 
   const playTrackById = useCallback(
     async (trackId: number) => {
+      const state = store.getState().player;
       const track =
-        trackLookupRef.current.get(trackId) ??
-        playerRef.current.catalog.find((t) => t.id === trackId);
+        trackLookupRef.current.get(trackId) ?? state.catalog.find((t) => t.id === trackId);
       if (!track) {
         dispatch(
           setResolutionMeta({
@@ -188,12 +204,12 @@ export function usePlaybackController() {
       }
       await playTrack(track);
     },
-    [dispatch, playTrack]
+    [dispatch, playTrack, store]
   );
 
   const togglePlayPause = useCallback(async () => {
-    const state = playerRef.current;
-    const custom = customRef.current;
+    const state = store.getState().player;
+    const custom = store.getState().customization;
     const active =
       state.currentTrackId !== null
         ? trackLookupRef.current.get(state.currentTrackId) ??
@@ -224,7 +240,7 @@ export function usePlaybackController() {
       await gorsAudio.resume();
       dispatch(setIsPlaying(true));
     }
-  }, [dispatch, playTrack]);
+  }, [dispatch, playTrack, store]);
 
   const playNext = useCallback(async () => {
     const nextId = getNextTrackId(1);
@@ -238,12 +254,14 @@ export function usePlaybackController() {
   }, [dispatch, getNextTrackId, playTrackById]);
 
   const playPrev = useCallback(async () => {
-    if (playerRef.current.currentTimeSec > 3) {
+    const state = store.getState().player;
+    const custom = store.getState().customization;
+    if (state.currentTimeSec > 3) {
       const active =
-        playerRef.current.currentTrackId !== null
-          ? trackLookupRef.current.get(playerRef.current.currentTrackId)
+        state.currentTrackId !== null
+          ? trackLookupRef.current.get(state.currentTrackId)
           : null;
-      if (hasYouTubeStream(active, customRef.current.youtubeStreamingEnabled)) {
+      if (hasYouTubeStream(active, custom.youtubeStreamingEnabled)) {
         ytAudioBridge.seekTo(0);
       } else {
         gorsAudio.seek(0);
@@ -255,28 +273,30 @@ export function usePlaybackController() {
     if (prevId !== null) {
       await playTrackById(prevId);
     }
-  }, [dispatch, getNextTrackId, playTrackById]);
+  }, [dispatch, getNextTrackId, playTrackById, store]);
 
   const seekTo = useCallback(
     (seconds: number) => {
+      const state = store.getState().player;
+      const custom = store.getState().customization;
       const active =
-        playerRef.current.currentTrackId !== null
-          ? trackLookupRef.current.get(playerRef.current.currentTrackId)
+        state.currentTrackId !== null
+          ? trackLookupRef.current.get(state.currentTrackId)
           : null;
-      if (hasYouTubeStream(active, customRef.current.youtubeStreamingEnabled)) {
+      if (hasYouTubeStream(active, custom.youtubeStreamingEnabled)) {
         ytAudioBridge.seekTo(seconds);
       } else {
         gorsAudio.seek(seconds);
       }
       dispatch(setPlaybackProgress({ currentTimeSec: seconds }));
     },
-    [dispatch]
+    [dispatch, store]
   );
 
   const toggleOfflineDownload = useCallback(
     async (trackId: number) => {
-      const state = playerRef.current;
-      const custom = customRef.current;
+      const state = store.getState().player;
+      const custom = store.getState().customization;
       if (state.offlineTrackIds.includes(trackId)) {
         await gorsAudio.removeOfflineTrack(trackId);
         dispatch(removeOfflineTrackId(trackId));
@@ -296,41 +316,41 @@ export function usePlaybackController() {
         dispatch(addOfflineTrackId(trackId));
       }
     },
-    [dispatch]
+    [dispatch, store]
   );
 
   // Sync volume, mute, speed, and DSP in real time across both engines
   useEffect(() => {
-    if (hasYouTubeStream(currentTrack, customization.youtubeStreamingEnabled)) {
-      ytAudioBridge.setVolume(player.volume);
-      ytAudioBridge.setMuted(player.muted);
-      ytAudioBridge.setPlaybackRate(player.speed);
+    if (hasYouTubeStream(currentTrack, youtubeStreamingEnabled)) {
+      ytAudioBridge.setVolume(volume);
+      ytAudioBridge.setMuted(muted);
+      ytAudioBridge.setPlaybackRate(speed);
     } else {
       gorsAudio.applyDSP({
         track: currentTrack,
-        r128Enabled: player.r128Enabled,
-        targetLufs: player.targetLufs,
-        speed: player.speed,
-        pitchSemitones: player.pitchSemitones,
-        preservePitch: player.preservePitch,
-        volume: player.volume,
-        muted: player.muted,
-        eqBandsDb: player.eqBandsDb,
-        spatialWidth: player.spatialWidth,
+        r128Enabled,
+        targetLufs,
+        speed,
+        pitchSemitones,
+        preservePitch,
+        volume,
+        muted,
+        eqBandsDb,
+        spatialWidth,
       });
     }
   }, [
     currentTrack,
-    customization.youtubeStreamingEnabled,
-    player.r128Enabled,
-    player.targetLufs,
-    player.speed,
-    player.pitchSemitones,
-    player.preservePitch,
-    player.volume,
-    player.muted,
-    player.eqBandsDb,
-    player.spatialWidth,
+    youtubeStreamingEnabled,
+    r128Enabled,
+    targetLufs,
+    speed,
+    pitchSemitones,
+    preservePitch,
+    volume,
+    muted,
+    eqBandsDb,
+    spatialWidth,
   ]);
 
   // Bind HTML5 audio engine callbacks & Media Session API once
@@ -348,16 +368,17 @@ export function usePlaybackController() {
           })
         );
 
-        const activeId = playerRef.current.currentTrackId;
+        const state = store.getState().player;
+        const activeId = state.currentTrackId;
         if (activeId && timeSec >= 5 && loggedTrackPlayRef.current !== activeId) {
           loggedTrackPlayRef.current = activeId;
           void gorsFetch('/api/plays', {
             method: 'POST',
             body: JSON.stringify({
               trackId: activeId,
-              durationListenedSec: Math.round(playerRef.current.durationSec || 30),
-              sourceProvider: playerRef.current.activeProvider,
-              lufsApplied: playerRef.current.targetLufs,
+              durationListenedSec: Math.round(state.durationSec || 30),
+              sourceProvider: state.activeProvider,
+              lufsApplied: state.targetLufs,
               scrobbleTarget: 'lastfm',
             }),
           }).catch(() => {});
@@ -369,7 +390,7 @@ export function usePlaybackController() {
       onError: (msg) => {
         dispatch(
           setResolutionMeta({
-            provider: playerRef.current.activeProvider,
+            provider: store.getState().player.activeProvider,
             notice: msg,
           })
         );
@@ -383,7 +404,7 @@ export function usePlaybackController() {
       onNext: () => void playNext(),
       onSeek: (sec) => seekTo(sec),
     });
-  }, [dispatch, playNext, playPrev, seekTo, togglePlayPause]);
+  }, [dispatch, playNext, playPrev, seekTo, store, togglePlayPause]);
 
   return {
     currentTrack,

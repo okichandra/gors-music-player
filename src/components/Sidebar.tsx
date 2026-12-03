@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  ChevronDown,
   Compass,
   Disc,
   ListMusic,
@@ -40,6 +41,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [newPlaylistTitle, setNewPlaylistTitle] = useState('');
   const [playlistFeedback, setPlaylistFeedback] = useState<string | null>(null);
 
+  const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<'file' | 'url'>('file');
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadArtist, setUploadArtist] = useState('');
@@ -63,12 +65,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         method: 'POST',
         body: JSON.stringify({
           title: newPlaylistTitle.trim(),
-          description: 'Custom GORS playlist',
+          description: 'GORS playlist',
           trackIds: [],
         }),
       });
       setNewPlaylistTitle('');
       setPlaylistFeedback('Created');
+      window.setTimeout(() => setPlaylistFeedback(null), 1800);
       onRefreshPlaylists();
     } catch (err) {
       setPlaylistFeedback(err instanceof Error ? err.message : 'Failed');
@@ -91,21 +94,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         reader.readAsDataURL(file);
       });
 
-      const resp = await gorsFetch<{ upload: { title: string; mimeType: string; isrc: string } }>(
-        '/api/uploads',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            title,
-            artistName: artist,
-            mimeType: file.type,
-            base64Data,
-          }),
-        }
-      );
+      await gorsFetch<{ upload: { title: string } }>('/api/uploads', {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          artistName: artist,
+          mimeType: file.type,
+          base64Data,
+        }),
+      });
       setUploadTitle('');
       setUploadArtist('');
-      setImportStatus(`Verified ${resp.upload.mimeType} · ${resp.upload.isrc}`);
+      setImportStatus('Added to library');
     } catch (err) {
       setImportStatus(err instanceof Error ? err.message : 'Upload rejected');
     } finally {
@@ -120,15 +120,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setUploading(true);
     setImportStatus(null);
     try {
-      const res = await gorsFetch<{ playlist: { title: string; trackIds: number[] } }>(
-        '/api/import-playlist',
-        {
-          method: 'POST',
-          body: JSON.stringify({ input: urlInput }),
-        }
-      );
+      const res = await gorsFetch<{ playlist: { title: string } }>('/api/import-playlist', {
+        method: 'POST',
+        body: JSON.stringify({ input: urlInput }),
+      });
       setUrlInput('');
-      setImportStatus(`Imported "${res.playlist.title}" (${res.playlist.trackIds.length})`);
+      setImportStatus(`Imported "${res.playlist.title}"`);
       onRefreshPlaylists();
     } catch (err) {
       setImportStatus(err instanceof Error ? err.message : 'Import failed');
@@ -138,23 +135,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const renderSidebarBody = (isCollapsed: boolean) => (
-    <div className="flex h-full flex-col justify-between overflow-y-auto px-3 py-4">
+    <div className="flex h-full flex-col justify-between overflow-y-auto p-3">
       <div className="space-y-6">
-        {/* Sidebar Header */}
         <div
           className={`flex items-center ${
-            isCollapsed ? 'justify-center' : 'justify-between px-1'
+            isCollapsed ? 'justify-center' : 'justify-between px-2'
           }`}
         >
           {!isCollapsed && (
-            <span className="text-xs font-medium text-[#939BA6]">Library</span>
+            <span className="text-xs font-medium tracking-wide text-white/50">
+              Library
+            </span>
           )}
           <button
             type="button"
             onClick={onToggleCollapse}
             aria-label={isCollapsed ? 'Expand sidebar' : 'Minimize sidebar'}
             title={isCollapsed ? 'Expand sidebar' : 'Minimize sidebar'}
-            className="hidden md:inline-flex h-8 w-8 items-center justify-center rounded-md text-[#939BA6] hover:bg-white/[0.04] hover:text-[#F1F3F5]"
+            className="hidden md:inline-flex h-8 w-8 items-center justify-center rounded-full text-white/55 hover:bg-white/[0.08] hover:text-white transition-colors"
           >
             {isCollapsed ? (
               <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
@@ -164,7 +162,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        {/* Primary View Navigation (Discover & Search Tab) */}
+        {/* Clean Borderless Navigation Pills */}
         <nav aria-label="Primary library navigation" className="space-y-1">
           <button
             type="button"
@@ -175,23 +173,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             aria-label="Discover"
             title="Discover"
-            className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
-              isCollapsed ? 'justify-center' : 'justify-start'
+            className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-xs font-medium transition-colors ${
+              isCollapsed ? 'justify-center px-0' : 'justify-start'
             } ${
-              activeView === 'discover'
-                ? 'bg-white/[0.06] text-[#F1F3F5]'
-                : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
+              activeView === 'discover' && selectedPlaylistId === null
+                ? 'bg-white/12 text-white'
+                : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
             }`}
           >
-            <Compass
-              className="h-4 w-4 shrink-0"
-              style={
-                activeView === 'discover'
-                  ? { color: 'var(--gors-accent)' }
-                  : undefined
-              }
-              aria-hidden="true"
-            />
+            <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
             {!isCollapsed && <span className="truncate">Discover</span>}
           </button>
 
@@ -201,100 +191,82 @@ export const Sidebar: React.FC<SidebarProps> = ({
               dispatch(navigateView('search'));
               onCloseMobile();
             }}
-            aria-label="Search Tab"
-            title="Search YouTube Music"
-            className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
-              isCollapsed ? 'justify-center' : 'justify-start'
+            aria-label="Search"
+            title="Search"
+            className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-xs font-medium transition-colors ${
+              isCollapsed ? 'justify-center px-0' : 'justify-start'
             } ${
               activeView === 'search'
-                ? 'bg-white/[0.06] text-[#F1F3F5]'
-                : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
+                ? 'bg-white/12 text-white'
+                : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
             }`}
           >
-            <Search
-              className="h-4 w-4 shrink-0"
-              style={
-                activeView === 'search'
-                  ? { color: 'var(--gors-accent)' }
-                  : undefined
-              }
-              aria-hidden="true"
-            />
+            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
             {!isCollapsed && <span className="truncate">Search</span>}
           </button>
         </nav>
 
         {/* Playlists Section */}
-        <div className="space-y-1">
+        <div className="space-y-2">
           {!isCollapsed && (
-            <div className="flex items-center justify-between px-2 pb-1">
-              <span className="text-xs font-medium text-[#939BA6]">Playlists</span>
-              <span className="text-[11px] font-mono-tabular text-[#939BA6]">
+            <div className="flex items-center justify-between px-3">
+              <span className="text-xs font-medium text-white/50">Playlists</span>
+              <span className="text-[11px] font-mono-tabular text-white/40">
                 {playlists.length}
               </span>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => handleSelectPlaylist(null)}
-            aria-label="YouTube Charts"
-            title="YouTube Charts"
-            className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
-              isCollapsed ? 'justify-center' : 'justify-start'
-            } ${
-              selectedPlaylistId === null && activeView === 'discover'
-                ? 'bg-white/[0.06] text-[#F1F3F5]'
-                : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
-            }`}
-          >
-            <Disc
-              className="h-4 w-4 shrink-0"
-              style={
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => handleSelectPlaylist(null)}
+              aria-label="Top Charts"
+              title="Top Charts"
+              className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2 text-xs font-medium transition-colors ${
+                isCollapsed ? 'justify-center px-0' : 'justify-start'
+              } ${
                 selectedPlaylistId === null && activeView === 'discover'
-                  ? { color: 'var(--gors-accent)' }
-                  : undefined
-              }
-              aria-hidden="true"
-            />
-            {!isCollapsed && <span className="truncate">YouTube Charts</span>}
-          </button>
+                  ? 'bg-white/10 text-white'
+                  : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
+              }`}
+            >
+              <Disc className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {!isCollapsed && <span className="truncate">Charts</span>}
+            </button>
 
-          {playlists.map((pl) => {
-            const active = selectedPlaylistId === pl.id;
-            return (
-              <button
-                key={pl.id}
-                type="button"
-                onClick={() => handleSelectPlaylist(active ? null : pl.id)}
-                aria-label={`Playlist ${pl.title}`}
-                title={`${pl.title} (${pl.trackIds.length})`}
-                className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-xs transition-colors ${
-                  isCollapsed ? 'justify-center' : 'justify-between'
-                } ${
-                  active
-                    ? 'bg-white/[0.06] text-[#F1F3F5]'
-                    : 'text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]'
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-3">
-                  <ListMusic
-                    className="h-4 w-4 shrink-0"
-                    style={active ? { color: 'var(--gors-accent)' } : undefined}
-                    aria-hidden="true"
-                  />
-                  {!isCollapsed && (
-                    <span className="truncate font-medium">{pl.title}</span>
-                  )}
-                </span>
-                {!isCollapsed && (
-                  <span className="text-[11px] font-mono-tabular shrink-0">
-                    {pl.trackIds.length}
+            {playlists.map((pl) => {
+              const active = selectedPlaylistId === pl.id;
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  onClick={() => handleSelectPlaylist(active ? null : pl.id)}
+                  aria-label={`Playlist ${pl.title}`}
+                  title={pl.title}
+                  className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2 text-xs transition-colors ${
+                    isCollapsed ? 'justify-center px-0' : 'justify-between'
+                  } ${
+                    active
+                      ? 'bg-white/12 text-white'
+                      : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-3">
+                    <ListMusic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {!isCollapsed && (
+                      <span className="truncate font-medium">{pl.title}</span>
+                    )}
                   </span>
-                )}
-              </button>
-            );
-          })}
+                  {!isCollapsed && (
+                    <span className="text-[11px] font-mono-tabular text-white/45 shrink-0">
+                      {pl.trackIds.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
           {isCollapsed ? (
             <button
@@ -305,12 +277,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               aria-label="New playlist"
               title="New playlist"
-              className="flex w-full items-center justify-center rounded-lg py-2 text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]"
+              className="flex w-full items-center justify-center rounded-full py-2 text-white/60 hover:bg-white/[0.08] hover:text-white"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
           ) : (
-            <form onSubmit={handleCreatePlaylist} className="pt-2 flex gap-1.5 px-1">
+            <form onSubmit={handleCreatePlaylist} className="pt-2 flex gap-2">
               <input
                 ref={playlistInputRef}
                 type="text"
@@ -318,114 +290,129 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 value={newPlaylistTitle}
                 onChange={(e) => setNewPlaylistTitle(e.target.value)}
                 placeholder="New playlist..."
-                className="min-w-0 flex-1 rounded-md border border-white/10 bg-[#0B0D10] px-2.5 py-1.5 text-xs text-[#F1F3F5] placeholder:text-[#939BA6]/70 focus:outline-none focus:border-white/25"
+                className="min-w-0 flex-1 rounded-full border border-white/12 bg-white/[0.04] px-3.5 py-1.5 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-white/30"
               />
               <button
                 type="submit"
                 aria-label="Create playlist"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-[#F1F3F5] hover:bg-white/[0.08]"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white hover:bg-white/15 transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </form>
           )}
           {!isCollapsed && playlistFeedback && (
-            <p className="px-2 text-[11px] text-[#939BA6]">{playlistFeedback}</p>
+            <p className="px-3 text-[11px] text-white/65">{playlistFeedback}</p>
           )}
         </div>
       </div>
 
-      {/* Manual Song Import */}
-      <div className="border-t border-white/[0.07] pt-4 mt-6">
+      {/* Collapsible Import Section */}
+      <div className="border-t border-white/10 pt-3 mt-6">
         {isCollapsed ? (
           <button
             type="button"
             onClick={onToggleCollapse}
-            aria-label="Manual song import"
-            title="Manual song import"
-            className="flex w-full items-center justify-center rounded-lg py-2 text-[#939BA6] hover:bg-white/[0.03] hover:text-[#F1F3F5]"
+            aria-label="Import"
+            title="Import audio or playlist"
+            className="flex w-full items-center justify-center rounded-full py-2 text-white/55 hover:bg-white/[0.08] hover:text-white"
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
           </button>
         ) : (
-          <div className="space-y-3 px-1">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#F1F3F5]">
-                Manual Song Import
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setImportOpen((v) => !v)}
+              aria-expanded={importOpen}
+              className="flex w-full items-center justify-between rounded-full px-3 py-2 text-xs font-medium text-white/70 hover:bg-white/[0.06] transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Import</span>
               </span>
-              <div className="flex items-center gap-1 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setImportMode('file')}
-                  className={`px-1.5 py-0.5 rounded ${
-                    importMode === 'file' ? 'text-[#F1F3F5] bg-white/[0.08]' : 'text-[#939BA6]'
-                  }`}
-                >
-                  File
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImportMode('url')}
-                  className={`px-1.5 py-0.5 rounded ${
-                    importMode === 'url' ? 'text-[#F1F3F5] bg-white/[0.08]' : 'text-[#939BA6]'
-                  }`}
-                >
-                  URL
-                </button>
-              </div>
-            </div>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${importOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
 
-            {importMode === 'file' ? (
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  aria-label="Track title"
-                  value={uploadTitle}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                  placeholder="Title (optional)"
-                  className="w-full rounded-md border border-white/10 bg-[#0B0D10] px-2.5 py-1.5 text-xs text-[#F1F3F5] placeholder:text-[#939BA6]/70"
-                />
-                <input
-                  type="text"
-                  aria-label="Artist name"
-                  value={uploadArtist}
-                  onChange={(e) => setUploadArtist(e.target.value)}
-                  placeholder="Artist (optional)"
-                  className="w-full rounded-md border border-white/10 bg-[#0B0D10] px-2.5 py-1.5 text-xs text-[#F1F3F5] placeholder:text-[#939BA6]/70"
-                />
-                <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-white/15 px-3 py-2 text-xs text-[#F1F3F5] hover:border-white/30">
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{uploading ? 'Scanning...' : 'Import audio file'}</span>
-                  <input
-                    type="file"
-                    accept="audio/*"
-                    onChange={handleAudioUpload}
-                    className="sr-only"
-                  />
-                </label>
-              </div>
-            ) : (
-              <form onSubmit={handleManualUrlImport} className="space-y-2">
-                <textarea
-                  rows={2}
-                  aria-label="Spotify or YT Music URL or track list"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  placeholder="Spotify / YT Music URL or Artist - Track"
-                  className="w-full rounded-md border border-white/10 bg-[#0B0D10] px-2.5 py-1.5 text-xs text-[#F1F3F5] placeholder:text-[#939BA6]/70"
-                />
-                <button
-                  type="submit"
-                  disabled={uploading}
-                  className="w-full rounded-md border border-white/12 bg-white/[0.04] py-1.5 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.08]"
-                >
-                  {uploading ? 'Importing...' : 'Import to Playlists'}
-                </button>
-              </form>
-            )}
+            {importOpen && (
+              <div className="space-y-2.5 rounded-2xl border border-white/10 p-3">
+                <div className="grid grid-cols-2 gap-1 rounded-full bg-white/[0.05] p-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('file')}
+                    className={`rounded-full py-1 font-medium transition-colors ${
+                      importMode === 'file' ? 'bg-white/15 text-white' : 'text-white/55'
+                    }`}
+                  >
+                    File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('url')}
+                    className={`rounded-full py-1 font-medium transition-colors ${
+                      importMode === 'url' ? 'bg-white/15 text-white' : 'text-white/55'
+                    }`}
+                  >
+                    URL
+                  </button>
+                </div>
 
-            {importStatus && (
-              <p className="text-[11px] leading-snug text-[#939BA6]">{importStatus}</p>
+                {importMode === 'file' ? (
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      aria-label="Track title"
+                      value={uploadTitle}
+                      onChange={(e) => setUploadTitle(e.target.value)}
+                      placeholder="Title (optional)"
+                      className="w-full rounded-full border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs text-white placeholder:text-white/40 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Artist name"
+                      value={uploadArtist}
+                      onChange={(e) => setUploadArtist(e.target.value)}
+                      placeholder="Artist (optional)"
+                      className="w-full rounded-full border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs text-white placeholder:text-white/40 focus:outline-none"
+                    />
+                    <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-3 py-2 text-xs text-white hover:bg-white/15">
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{uploading ? 'Scanning...' : 'Choose audio file'}</span>
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        onChange={handleAudioUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <form onSubmit={handleManualUrlImport} className="space-y-2">
+                    <textarea
+                      rows={2}
+                      aria-label="Playlist URL or track list"
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder="Playlist URL or Artist - Track"
+                      className="w-full rounded-2xl border border-white/12 bg-white/[0.04] px-3 py-2 text-xs text-white placeholder:text-white/40 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={uploading}
+                      className="w-full rounded-full border border-white/15 bg-white/12 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+                    >
+                      {uploading ? 'Importing...' : 'Import'}
+                    </button>
+                  </form>
+                )}
+
+                {importStatus && (
+                  <p className="text-[11px] leading-snug text-white/70">{importStatus}</p>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -435,19 +422,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop persistent collapsible left sidebar */}
       <aside
-        aria-label="Playlist and Import Sidebar"
-        className={`hidden md:block shrink-0 border-r border-white/[0.07] bg-[#0B0D10] transition-[width] duration-200 ${
-          collapsed ? 'w-16' : 'w-64'
+        aria-label="Playlist Sidebar"
+        className={`hidden md:block shrink-0 transition-[width] duration-200 ${
+          collapsed ? 'w-16' : 'w-60'
         }`}
       >
-        <div className="sticky top-16 h-[calc(100vh-136px)]">
+        <div className="sticky top-20 h-[calc(100vh-192px)] border-r border-white/[0.08] pr-2">
           {renderSidebarBody(collapsed)}
         </div>
       </aside>
 
-      {/* Mobile slide-over drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex md:hidden">
           <div
@@ -455,7 +440,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative z-10 h-full w-72 border-r border-white/10 bg-[#0B0D10]">
+          <aside className="relative z-10 m-3 h-[calc(100%-24px)] w-72 rounded-3xl border border-white/15 bg-[#0E121B]">
             {renderSidebarBody(false)}
           </aside>
         </div>

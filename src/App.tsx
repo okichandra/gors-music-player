@@ -1,20 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import Lenis from 'lenis';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { gorsFetch, setLocalAuthToken } from './lib/apiClient';
 import { usePlaybackController } from './hooks/usePlaybackController';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { PersistentPlayerBar } from './components/PersistentPlayerBar';
-import { DiscoverView, type PlaylistDTO } from './components/DiscoverView';
-import { SearchView } from './components/SearchView';
-import { StandalonePlayerView } from './components/StandalonePlayerView';
-import { LyricsView } from './components/LyricsView';
-import { AlbumView, ArtistView } from './components/ArtistAndAlbumViews';
-import { StatsAndSyncView } from './components/StatsAndSyncView';
-import { SettingsView } from './components/SettingsView';
 import { AuthModal, type AuthUserDTO } from './components/AuthModal';
 import { HiddenYouTubePlayer } from './components/HiddenYouTubePlayer';
+import type { PlaylistDTO } from './components/DiscoverView';
 import {
   setCatalog,
   setCatalogError,
@@ -24,23 +17,69 @@ import {
 import { hydrateCustomization } from './store/customizationSlice';
 import { useAppDispatch, useAppSelector } from './store/store';
 
+// Route-level code splitting via React.lazy + Suspense
+const DiscoverView = lazy(() =>
+  import('./components/DiscoverView').then((m) => ({ default: m.DiscoverView }))
+);
+const SearchView = lazy(() =>
+  import('./components/SearchView').then((m) => ({ default: m.SearchView }))
+);
+const StandalonePlayerView = lazy(() =>
+  import('./components/StandalonePlayerView').then((m) => ({
+    default: m.StandalonePlayerView,
+  }))
+);
+const LyricsView = lazy(() =>
+  import('./components/LyricsView').then((m) => ({ default: m.LyricsView }))
+);
+const ArtistView = lazy(() =>
+  import('./components/ArtistAndAlbumViews').then((m) => ({ default: m.ArtistView }))
+);
+const AlbumView = lazy(() =>
+  import('./components/ArtistAndAlbumViews').then((m) => ({ default: m.AlbumView }))
+);
+const StatsAndSyncView = lazy(() =>
+  import('./components/StatsAndSyncView').then((m) => ({ default: m.StatsAndSyncView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+
 function blendAccentHex(hex: string, intensity: number): string {
   const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#D99B52';
+  if (clean.length !== 6) return '#E5A95E';
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
-  const neutral = 175;
+  const neutral = 185;
   const nr = Math.round(neutral + (r - neutral) * intensity);
   const ng = Math.round(neutral + (g - neutral) * intensity);
   const nb = Math.round(neutral + (b - neutral) * intensity);
   return `#${nr.toString(16).padStart(2, '0')}${ng.toString(16).padStart(2, '0')}${nb.toString(16).padStart(2, '0')}`;
 }
 
+const ViewSuspenseFallback: React.FC = () => (
+  <div className="mx-auto max-w-5xl py-6 space-y-4">
+    <div className="h-9 w-40 rounded-full bg-white/[0.06] animate-pulse" />
+    <div className="h-44 rounded-3xl bg-white/[0.04] animate-pulse" />
+    <div className="space-y-2.5">
+      {[1, 2, 3].map((n) => (
+        <div key={n} className="h-14 rounded-2xl bg-white/[0.04] animate-pulse" />
+      ))}
+    </div>
+  </div>
+);
+
 export default function App() {
   const dispatch = useAppDispatch();
   const activeView = useAppSelector((s) => s.player.activeView);
-  const custom = useAppSelector((s) => s.customization);
+  const dynamicColorEnabled = useAppSelector((s) => s.customization.dynamicColorEnabled);
+  const dynamicColorIntensity = useAppSelector(
+    (s) => s.customization.dynamicColorIntensity
+  );
+  const lenisSmoothScroll = useAppSelector((s) => s.customization.lenisSmoothScroll);
+  const lenisLerp = useAppSelector((s) => s.customization.lenisLerp);
+  const animationSpeed = useAppSelector((s) => s.customization.animationSpeed);
 
   const {
     currentTrack,
@@ -126,50 +165,62 @@ export default function App() {
   // Album-art powered dynamic accent color
   useEffect(() => {
     const root = document.documentElement;
-    if (custom.dynamicColorEnabled && currentTrack?.album.dominantColor) {
+    if (dynamicColorEnabled && currentTrack?.album.dominantColor) {
       const accent = blendAccentHex(
         currentTrack.album.dominantColor,
-        custom.dynamicColorIntensity
+        dynamicColorIntensity
       );
       root.style.setProperty('--gors-accent', accent);
     } else {
-      root.style.setProperty('--gors-accent', '#D99B52');
+      root.style.setProperty('--gors-accent', '#E5A95E');
     }
   }, [
     currentTrack?.album.dominantColor,
-    custom.dynamicColorEnabled,
-    custom.dynamicColorIntensity,
+    dynamicColorEnabled,
+    dynamicColorIntensity,
   ]);
 
-  // Lenis smooth scrolling integration
+  // Lazy-load Lenis smooth scrolling only when explicitly enabled in Settings
   useEffect(() => {
-    if (!custom.lenisSmoothScroll) return;
-    const lenis = new Lenis({
-      lerp: custom.lenisLerp,
-      smoothWheel: true,
-    });
+    if (!lenisSmoothScroll) return;
+    let cancelled = false;
     let rafId = 0;
-    const raf = (time: number) => {
-      lenis.raf(time);
+    let instance: { raf: (t: number) => void; destroy: () => void } | null = null;
+
+    void import('lenis').then(({ default: Lenis }) => {
+      if (cancelled) return;
+      const lenis = new Lenis({
+        lerp: lenisLerp,
+        smoothWheel: true,
+      });
+      instance = lenis;
+      const raf = (time: number) => {
+        lenis.raf(time);
+        rafId = requestAnimationFrame(raf);
+      };
       rafId = requestAnimationFrame(raf);
-    };
-    rafId = requestAnimationFrame(raf);
+    });
+
     return () => {
-      cancelAnimationFrame(rafId);
-      lenis.destroy();
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      instance?.destroy();
     };
-  }, [custom.lenisSmoothScroll, custom.lenisLerp]);
+  }, [lenisSmoothScroll, lenisLerp]);
 
-  const handleAuthenticated = (user: AuthUserDTO) => {
-    setAuthError(null);
-    setUserEmail(user.email);
-    setUserDisplayName(user.displayName);
-    setSelectedPlaylistId(null);
-    void loadPlaylists();
-    void loadPreferences();
-  };
+  const handleAuthenticated = useCallback(
+    (user: AuthUserDTO) => {
+      setAuthError(null);
+      setUserEmail(user.email);
+      setUserDisplayName(user.displayName);
+      setSelectedPlaylistId(null);
+      void loadPlaylists();
+      void loadPreferences();
+    },
+    [loadPlaylists, loadPreferences]
+  );
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     setAuthError(null);
     try {
       await gorsFetch('/api/auth/logout', { method: 'POST' });
@@ -183,17 +234,29 @@ export default function App() {
       void loadPlaylists();
       void loadPreferences();
     }
-  };
+  }, [loadPlaylists, loadPreferences]);
 
   const motionDuration =
-    custom.animationSpeed === 'reduced'
+    animationSpeed === 'reduced'
       ? 0
-      : custom.animationSpeed === 'snappy'
-      ? 0.12
-      : 0.2;
+      : animationSpeed === 'snappy'
+      ? 0.1
+      : 0.16;
+
+  const ambientPrimary = currentTrack?.album.dominantColor || '#4C6EF5';
+  const ambientSecondary = currentTrack?.album.secondaryColor || '#1C2E4A';
 
   return (
-    <div className="min-h-screen bg-[#0B0D10] text-[#F1F3F5] pb-32 md:pb-24">
+    <div className="relative min-h-screen text-[#F5F7FA] pb-40 md:pb-28">
+      {/* Lightweight Static CSS Gradient Backdrop (zero continuous blur repaints) */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 -z-10 pointer-events-none bg-[#080A0F] transition-[background-image] duration-700"
+        style={{
+          backgroundImage: `radial-gradient(65% 55% at 12% 0%, ${ambientPrimary}2b 0%, transparent 70%), radial-gradient(55% 50% at 88% 18%, ${ambientSecondary}2e 0%, transparent 72%)`,
+        }}
+      />
+
       <TopBar
         userEmail={userEmail}
         userDisplayName={userDisplayName}
@@ -205,13 +268,13 @@ export default function App() {
       />
 
       {authError && (
-        <div className="mx-auto max-w-7xl px-4 pt-3 sm:px-6">
-          <div className="flex items-center justify-between rounded-lg border border-amber-500/30 bg-[#12151B] px-4 py-2 text-xs text-amber-200">
+        <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-8">
+          <div className="flex items-center justify-between rounded-full border border-amber-400/30 bg-white/10 px-4 py-2 text-xs text-amber-100">
             <span>{authError}</span>
             <button
               type="button"
               onClick={() => setAuthError(null)}
-              className="underline"
+              className="rounded-full px-3 py-1 bg-white/10 hover:bg-white/20"
             >
               Dismiss
             </button>
@@ -219,7 +282,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex min-h-[calc(100vh-140px)]">
+      <div className="mx-auto flex max-w-[1440px] gap-6 px-3 pt-4 sm:px-6 lg:px-8 min-h-[calc(100vh-140px)]">
         <Sidebar
           playlists={playlists}
           selectedPlaylistId={selectedPlaylistId}
@@ -232,76 +295,80 @@ export default function App() {
         />
 
         <main className="min-w-0 flex-1">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeView}
-              initial={{ opacity: 0, y: motionDuration === 0 ? 0 : 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: motionDuration === 0 ? 0 : -4 }}
-              transition={{ duration: motionDuration, ease: [0.16, 1, 0.3, 1] }}
-            >
-              {activeView === 'discover' && (
-                <DiscoverView
-                  playlists={playlists}
-                  selectedPlaylistId={selectedPlaylistId}
-                  onClearPlaylistFilter={() => setSelectedPlaylistId(null)}
-                  onRefreshPlaylists={() => void loadPlaylists()}
-                  onPlayTrack={(track) => void playTrack(track)}
-                  onTogglePlay={() => void togglePlayPause()}
-                  onToggleOffline={(id) => void toggleOfflineDownload(id)}
-                  searchQuery={searchQuery}
-                  onSearchChange={setSearchQuery}
-                />
-              )}
+          <Suspense fallback={<ViewSuspenseFallback />}>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeView}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: motionDuration, ease: 'easeOut' }}
+              >
+                {activeView === 'discover' && (
+                  <DiscoverView
+                    playlists={playlists}
+                    selectedPlaylistId={selectedPlaylistId}
+                    onClearPlaylistFilter={() => setSelectedPlaylistId(null)}
+                    onRefreshPlaylists={() => void loadPlaylists()}
+                    onPlayTrack={(track) => void playTrack(track)}
+                    onTogglePlay={() => void togglePlayPause()}
+                    onToggleOffline={(id) => void toggleOfflineDownload(id)}
+                    searchQuery={searchQuery}
+                    onSearchChange={setSearchQuery}
+                  />
+                )}
 
-              {activeView === 'search' && (
-                <SearchView
-                  searchQuery={searchQuery}
-                  onSearchChange={setSearchQuery}
-                  onPlayTrack={(track) => void playTrack(track)}
-                  onTogglePlay={() => void togglePlayPause()}
-                  playlists={playlists}
-                  onRefreshPlaylists={() => void loadPlaylists()}
-                />
-              )}
+                {activeView === 'search' && (
+                  <SearchView
+                    searchQuery={searchQuery}
+                    onSearchChange={setSearchQuery}
+                    onPlayTrack={(track) => void playTrack(track)}
+                    onTogglePlay={() => void togglePlayPause()}
+                    playlists={playlists}
+                    onRefreshPlaylists={() => void loadPlaylists()}
+                  />
+                )}
 
-              {activeView === 'player' && (
-                <StandalonePlayerView
-                  currentTrack={currentTrack}
-                  onPlayTrack={(id) => void playTrackById(id)}
-                  onTogglePlay={() => void togglePlayPause()}
-                  onPrev={() => void playPrev()}
-                  onNext={() => void playNext()}
-                  onSeek={seekTo}
-                  onToggleOffline={(id) => void toggleOfflineDownload(id)}
-                />
-              )}
+                {activeView === 'player' && (
+                  <StandalonePlayerView
+                    currentTrack={currentTrack}
+                    onPlayTrack={(id) => void playTrackById(id)}
+                    onTogglePlay={() => void togglePlayPause()}
+                    onPrev={() => void playPrev()}
+                    onNext={() => void playNext()}
+                    onSeek={seekTo}
+                    onToggleOffline={(id) => void toggleOfflineDownload(id)}
+                  />
+                )}
 
-              {activeView === 'lyrics' && (
-                <LyricsView currentTrack={currentTrack} onSeek={seekTo} />
-              )}
+                {activeView === 'lyrics' && (
+                  <LyricsView currentTrack={currentTrack} onSeek={seekTo} />
+                )}
 
-              {activeView === 'artist' && (
-                <ArtistView
-                  onPlayTrack={(id) => void playTrackById(id)}
-                  onToggleOffline={(id) => void toggleOfflineDownload(id)}
-                />
-              )}
+                {activeView === 'artist' && (
+                  <ArtistView
+                    onPlayTrack={(track) => void playTrack(track)}
+                    onTogglePlay={() => void togglePlayPause()}
+                    onToggleOffline={(id) => void toggleOfflineDownload(id)}
+                  />
+                )}
 
-              {activeView === 'album' && (
-                <AlbumView
-                  onPlayTrack={(id) => void playTrackById(id)}
-                  onToggleOffline={(id) => void toggleOfflineDownload(id)}
-                />
-              )}
+                {activeView === 'album' && (
+                  <AlbumView
+                    onPlayTrack={(track) => void playTrack(track)}
+                    onTogglePlay={() => void togglePlayPause()}
+                    onToggleOffline={(id) => void toggleOfflineDownload(id)}
+                  />
+                )}
 
-              {activeView === 'stats' && (
-                <StatsAndSyncView onRefreshPlaylists={() => void loadPlaylists()} />
-              )}
+                {activeView === 'stats' && (
+                  <StatsAndSyncView onRefreshPlaylists={() => void loadPlaylists()} />
+                )}
 
-              {activeView === 'settings' && <SettingsView />}
-            </motion.div>
-          </AnimatePresence>
+                {activeView === 'settings' && <SettingsView />}
+              </motion.div>
+            </AnimatePresence>
+          </Suspense>
         </main>
       </div>
 

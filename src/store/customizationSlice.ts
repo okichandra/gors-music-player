@@ -51,7 +51,7 @@ const initialState: CustomizationState = {
   backgroundStyle: 1,
   dynamicColorEnabled: true,
   dynamicColorIntensity: 0.85,
-  lenisSmoothScroll: true,
+  lenisSmoothScroll: false,
   lenisLerp: 0.1,
   animationSpeed: 'balanced',
   compactDensity: false,

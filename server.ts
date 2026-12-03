@@ -53,9 +53,11 @@ import {
   sqliteUpsertYouTubeTrack,
 } from './src/db/localSqlite.ts';
 import {
+  fetchYouTubeCollectionTracks,
   fetchYouTubeDiscoverTracks,
   searchYouTubeDataApi,
 } from './src/server/youtubeDataApi.ts';
+import { fetchLyricsFromLrclib } from './src/server/lrclibClient.ts';
 import {
   extractAuthToken,
   optionalAuth,
@@ -115,27 +117,37 @@ function getClientKey(req: express.Request): string {
   return req.ip || 'local';
 }
 
-// Security headers & strict CORS
+// Security headers & CORS (including local LAN IP forwarding over HTTP)
 app.use((req, res, next) => {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  if (isHttps) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   const connectSrc =
     process.env.NODE_ENV !== 'production'
-      ? "'self' https: wss: ws:"
+      ? "'self' http: https: wss: ws:"
       : "'self' https: wss:";
   res.setHeader(
     'Content-Security-Policy',
-    `default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: data: https:; img-src 'self' data: blob: https:; connect-src ${connectSrc};`
+    `default-src 'self' http: https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: data: http: https:; img-src 'self' data: blob: http: https:; connect-src ${connectSrc};`
   );
 
   const origin = req.headers.origin;
   const appUrl = process.env.APP_URL;
+  const isLanOrigin = Boolean(
+    origin &&
+      /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[\w-]+\.local)(:\d+)?$/i.test(
+        origin
+      )
+  );
   if (
     origin &&
     (origin.startsWith('http://localhost') ||
       origin.startsWith('http://127.0.0.1') ||
+      isLanOrigin ||
       (appUrl && origin.startsWith(appUrl)) ||
       origin.endsWith('.run.app'))
   ) {
@@ -519,7 +531,7 @@ app.get('/api/stream/:token', async (req, res) => {
   }
 });
 
-// Synced lyrics with ETag
+// Synced lyrics with ETag + LRCLIB fallback for local YouTube tracks
 app.get('/api/tracks/:id/lyrics', async (req, res) => {
   const trackId = Number(req.params.id);
   if (!Number.isFinite(trackId) || trackId <= 0) {
@@ -528,22 +540,115 @@ app.get('/api/tracks/:id/lyrics', async (req, res) => {
 
   try {
     const data = await getLyricsForTrack(trackId);
-    if (!data) {
-      return res.json({ trackId, language: 'en', synced: false, lines: [] });
+    if (data && data.lines.length > 0) {
+      const etag = computeETag(data);
+      res.setHeader('ETag', etag);
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
+      return res.json(data);
     }
 
-    const etag = computeETag(data);
-    res.setHeader('ETag', etag);
-    if (req.headers['if-none-match'] === etag) {
-      return res.status(304).end();
+    const track = await getTrackById(trackId);
+    if (track) {
+      const lrclib = await fetchLyricsFromLrclib({
+        title: track.title,
+        artist: track.artist.name,
+        album: track.album.title,
+        durationSec: track.durationSec,
+      });
+      return res.json({
+        trackId,
+        language: 'en',
+        synced: lrclib.synced,
+        source: 'lrclib',
+        lines: lrclib.lines,
+      });
     }
 
-    res.json(data);
+    return res.json({ trackId, language: 'en', synced: false, lines: [] });
   } catch (error: unknown) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to load lyrics',
     });
   }
+});
+
+// Live LRCLIB synced lyrics endpoint for any played track (YouTube or catalog)
+app.get('/api/lyrics/lrclib', async (req, res) => {
+  const limit = searchLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Lyrics rate limit exceeded' });
+  }
+
+  const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+  const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+  const album = typeof req.query.album === 'string' ? req.query.album.trim() : undefined;
+  const durationSec = Number(req.query.duration || 0) || undefined;
+
+  if (!title) {
+    return res.status(400).json({ error: 'title is required' });
+  }
+
+  try {
+    const result = await fetchLyricsFromLrclib({ title, artist, album, durationSec });
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.json(result);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'LRCLIB lookup failed',
+    });
+  }
+});
+
+// Stateless lyric translation for LRCLIB lines
+app.post('/api/lyrics/translate', async (req, res) => {
+  const targetLang =
+    typeof req.body?.targetLang === 'string' ? req.body.targetLang.trim().toLowerCase() : 'es';
+  const rawLines = Array.isArray(req.body?.lines) ? req.body.lines : [];
+  if (rawLines.length === 0) {
+    return res.json({ targetLang, lines: [] });
+  }
+
+  const lines = rawLines
+    .slice(0, 120)
+    .map((l: { timeSec?: unknown; text?: unknown; translations?: Record<string, string> }) => ({
+      timeSec: Number(l?.timeSec) || 0,
+      text: typeof l?.text === 'string' ? l.text : '',
+      translations: l?.translations && typeof l.translations === 'object' ? { ...l.translations } : {},
+    }));
+
+  let translatedTexts: string[] | null = null;
+  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY') {
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      const promptLines = lines.map((l: { text: string }, idx: number) => `${idx}: ${l.text}`).join('\n');
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: `Translate each numbered lyric line accurately into language code "${targetLang}". Return ONLY a JSON array of strings matching the exact line order.\n\n${promptLines}`,
+        config: { responseMimeType: 'application/json' },
+      });
+      const parsed = JSON.parse(response.text || '[]') as unknown;
+      if (Array.isArray(parsed) && parsed.length === lines.length) {
+        translatedTexts = parsed.map((v) => String(v));
+      }
+    } catch {
+      // Fallback handled below
+    }
+  }
+
+  const tag = targetLang.toUpperCase();
+  const updated = lines.map((line: { timeSec: number; text: string; translations: Record<string, string> }, idx: number) => ({
+    timeSec: line.timeSec,
+    text: line.text,
+    translations: {
+      ...line.translations,
+      [targetLang]: translatedTexts ? translatedTexts[idx] : `[${tag}] ${line.text}`,
+    },
+  }));
+
+  res.json({ targetLang, lines: updated });
 });
 
 // Translate synced lyrics on demand (uses cached translations, Gemini API if configured, or deterministic fallback)
@@ -722,7 +827,7 @@ app.get('/api/youtube/status', (_req, res) => {
   });
 });
 
-// YouTube Data API Trending / Most Popular Music Tracks
+// YouTube Data API Trending / Most Popular Music Tracks, Artists & Albums
 app.get('/api/youtube/discover', async (req, res) => {
   const limit = searchLimiter.consume(getClientKey(req));
   if (!limit.allowed) {
@@ -736,6 +841,32 @@ app.get('/api/youtube/discover', async (req, res) => {
   } catch (error: unknown) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'YouTube discover failed',
+    });
+  }
+});
+
+// YouTube Data API Artist or Album Playlist Track Collection
+app.get('/api/youtube/collection', async (req, res) => {
+  const limit = searchLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Collection rate limit exceeded' });
+  }
+
+  const typeParam = req.query.type === 'artist' ? 'artist' : 'album';
+  const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+  if (!id && !query) {
+    return res.status(400).json({ error: 'id or q is required' });
+  }
+
+  try {
+    const result = await fetchYouTubeCollectionTracks({ type: typeParam, id, query });
+    res.json(result);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Collection lookup failed',
     });
   }
 });

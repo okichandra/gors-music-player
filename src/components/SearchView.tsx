@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ListPlus, Loader2, Pause, Play, Search, X } from 'lucide-react';
+import { ListPlus, Loader2, Music2, Pause, Play, Search, User, X } from 'lucide-react';
 import { formatTimecode } from '../core/audioMath';
 import { hashVideoIdToTrackId, youtubeItemToTrackDTO } from '../core/youtubeTrack';
 import { useYouTubeSearch } from '../hooks/useYouTubeSearch';
 import { gorsFetch } from '../lib/apiClient';
 import type { YouTubeSearchTrackItem } from '../server/youtubeDataApi';
-import { setQueue, upsertExternalTrack, type TrackDTO } from '../store/playerSlice';
+import {
+  openYouTubeArtist,
+  setQueue,
+  upsertExternalTrack,
+  type TrackDTO,
+} from '../store/playerSlice';
 import { useAppDispatch, useAppSelector } from '../store/store';
 import type { PlaylistDTO } from './DiscoverView';
 
@@ -19,7 +24,7 @@ interface SearchViewProps {
 }
 
 const SUGGESTED_STARTERS = [
-  'Lo-fi Beats',
+  'Rex Orange County',
   'Daft Punk',
   'Acoustic Guitar',
   'Jazz Piano',
@@ -37,19 +42,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const dispatch = useAppDispatch();
   const currentTrackId = useAppSelector((s) => s.player.currentTrackId);
   const isPlaying = useAppSelector((s) => s.player.isPlaying);
-  const resolutionNotice = useAppSelector((s) => s.player.resolutionNotice);
-  const hideVideoPlayer = useAppSelector((s) => s.customization.hideVideoPlayer);
-  const youtubeStreamingEnabled = useAppSelector(
-    (s) => s.customization.youtubeStreamingEnabled
-  );
 
   const {
     results,
+    artists,
     suggestions,
     loading,
     error,
-    source,
-    cacheHit,
     hasSearched,
     triggerImmediateSearch,
   } = useYouTubeSearch(searchQuery, 320);
@@ -131,7 +130,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const handleSaveToPlaylist = async (item: YouTubeSearchTrackItem) => {
     const target = playlists[0];
     if (!target) {
-      setPlaylistFeedback('Create a playlist in the sidebar first to save tracks.');
+      setPlaylistFeedback('Create a playlist in the sidebar first.');
       window.setTimeout(() => setPlaylistFeedback(null), 2600);
       return;
     }
@@ -164,54 +163,25 @@ export const SearchView: React.FC<SearchViewProps> = ({
     dropdownOpen && trimmed.length > 0 && (loading || suggestions.length > 0);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-4 py-7 sm:px-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-white/[0.07] pb-4">
-        <div>
-          <h1 className="font-display text-2xl font-semibold text-[#F1F3F5]">
-            Search
-          </h1>
-          <p className="mt-1 text-xs text-[#939BA6]">
-            Search songs or artists via YouTube Data API ·{' '}
-            {youtubeStreamingEnabled
-              ? hideVideoPlayer
-                ? 'Audio-only streaming (video player hidden)'
-                : 'YouTube streaming active'
-              : 'YouTube audio disabled in Settings'}
-          </p>
-        </div>
-
-        {trimmed && (
-          <div className="flex items-center gap-2 text-xs text-[#939BA6]">
-            {loading && (
-              <span className="inline-flex items-center gap-1.5 text-[#F1F3F5]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                Searching...
-              </span>
-            )}
-            {!loading && cacheHit && <span>From memory cache</span>}
-            {!loading && !cacheHit && source && (
-              <span>
-                {source === 'youtube_data_api_v3'
-                  ? 'YouTube Data API v3'
-                  : 'YT Music index'}
-              </span>
-            )}
-          </div>
-        )}
+    <div className="mx-auto max-w-5xl space-y-8 pb-8">
+      <div className="px-1">
+        <h1 className="font-display text-3xl font-semibold tracking-tight text-white">
+          Search
+        </h1>
       </div>
 
-      {/* Search Input with Live Autocomplete Suggestions Dropdown */}
+      {/* Floating Frosted Pill Search Input & Lightweight Suggestions */}
       <div ref={containerRef} className="relative">
         <div className="relative">
           <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#939BA6]"
+            className="pointer-events-none absolute left-5 top-1/2 h-4 w-4 -translate-y-1/2 text-white/55"
             aria-hidden="true"
           />
           <input
             ref={inputRef}
             type="text"
             role="combobox"
-            aria-label="Search songs or artists on YouTube"
+            aria-label="Search songs or artists"
             aria-expanded={showSuggestions}
             aria-autocomplete="list"
             value={searchQuery}
@@ -221,13 +191,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
               setDropdownOpen(true);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Type song title or artist name..."
-            className="w-full rounded-xl border border-white/12 bg-[#14181F] py-3 pl-10 pr-20 text-sm text-[#F1F3F5] placeholder:text-[#939BA6]/70 focus:border-white/30 focus:outline-none"
+            placeholder="Songs, artists, or albums..."
+            className="glass-pill w-full rounded-full py-3.5 pl-12 pr-20 text-sm text-white placeholder:text-white/50 focus:bg-white/15 focus:border-white/35 focus:outline-none transition-colors"
           />
-          <div className="absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
+          <div className="absolute right-4 top-1/2 flex -translate-y-1/2 items-center gap-2">
             {loading && (
               <Loader2
-                className="h-4 w-4 animate-spin text-[#939BA6]"
+                className="h-4 w-4 animate-spin text-white/75"
                 aria-label="Loading search results"
               />
             )}
@@ -239,26 +209,25 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   setDropdownOpen(false);
                   inputRef.current?.focus();
                 }}
-                aria-label="Clear search input"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#939BA6] hover:bg-white/[0.06] hover:text-[#F1F3F5]"
+                aria-label="Clear search"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/65 hover:bg-white/15 hover:text-white transition-colors"
               >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
           </div>
         </div>
 
-        {/* Autocomplete Suggestions */}
         {showSuggestions && (
           <div
             role="listbox"
             aria-label="Search suggestions"
-            className="mt-2 overflow-hidden rounded-xl border border-white/12 bg-[#14181F]"
+            className="mt-2.5 overflow-hidden rounded-2xl border border-white/15 bg-[#10141E]/95"
           >
             {loading && suggestions.length === 0 ? (
-              <div className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#939BA6]">
+              <div className="flex items-center gap-2.5 px-5 py-3.5 text-xs text-white/65">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                <span>Fetching suggestions...</span>
+                <span>Searching...</span>
               </div>
             ) : (
               <ul className="divide-y divide-white/[0.06]">
@@ -269,13 +238,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
                       role="option"
                       aria-selected={highlightedIdx === idx}
                       onClick={() => handleSelectSuggestion(suggestion)}
-                      className={`flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs transition-colors ${
+                      className={`flex w-full items-center gap-3 px-5 py-3 text-left text-xs transition-colors ${
                         highlightedIdx === idx
-                          ? 'bg-white/[0.08] text-[#F1F3F5]'
-                          : 'text-[#F1F3F5]/90 hover:bg-white/[0.04]'
+                          ? 'bg-white/15 text-white'
+                          : 'text-white/85 hover:bg-white/[0.06]'
                       }`}
                     >
-                      <Search className="h-3.5 w-3.5 shrink-0 text-[#939BA6]" aria-hidden="true" />
+                      <Search className="h-3.5 w-3.5 shrink-0 text-white/50" aria-hidden="true" />
                       <span className="truncate">{suggestion}</span>
                     </button>
                   </li>
@@ -286,33 +255,32 @@ export const SearchView: React.FC<SearchViewProps> = ({
         )}
       </div>
 
-      {(playlistFeedback || (currentTrackId && resolutionNotice)) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#14181F]/70 px-3.5 py-2 text-xs text-[#939BA6]">
-          <span>{playlistFeedback || resolutionNotice}</span>
+      {playlistFeedback && (
+        <div className="glass-pill inline-flex rounded-full px-5 py-2 text-xs text-white/90">
+          {playlistFeedback}
         </div>
       )}
 
-      {/* Results / Loading / Empty / Error States */}
       {!trimmed ? (
-        <section className="rounded-xl border border-white/[0.07] bg-[#14181F]/50 p-8 text-center space-y-4">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-[#0B0D10] text-[#939BA6]">
+        <section className="py-12 text-center space-y-5">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.06] text-white/70">
             <Search className="h-5 w-5" aria-hidden="true" />
           </div>
-          <div className="space-y-1">
-            <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
-              Find music via YouTube Data API
+          <div className="space-y-1.5">
+            <h2 className="font-display text-lg font-semibold text-white">
+              Search Music & Artists
             </h2>
-            <p className="text-xs text-[#939BA6]">
-              Start typing a song or artist for debounced live suggestions and instant cached replay.
+            <p className="text-xs text-white/55">
+              Type a track or artist for instant suggestions.
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             {SUGGESTED_STARTERS.map((term) => (
               <button
                 key={term}
                 type="button"
                 onClick={() => handleSelectSuggestion(term)}
-                className="rounded-lg border border-white/10 bg-[#0B0D10] px-3 py-1.5 text-xs text-[#F1F3F5] hover:border-white/25"
+                className="glass-pill rounded-full px-4 py-2 text-xs font-medium text-white hover:bg-white/20 transition-colors"
               >
                 {term}
               </button>
@@ -320,145 +288,197 @@ export const SearchView: React.FC<SearchViewProps> = ({
           </div>
         </section>
       ) : loading && results.length === 0 ? (
-        <div className="space-y-2.5" aria-busy="true" aria-label="Loading YouTube search results">
+        <div className="space-y-3" aria-busy="true" aria-label="Loading search results">
           {[1, 2, 3, 4].map((n) => (
-            <div
-              key={n}
-              className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-[#14181F]/60 px-4 py-3 animate-pulse"
-            >
-              <div className="flex items-center gap-3 flex-1">
-                <div className="h-11 w-11 rounded-md bg-white/[0.06]" />
-                <div className="space-y-2 flex-1 max-w-xs">
-                  <div className="h-3.5 rounded bg-white/[0.08] w-3/4" />
-                  <div className="h-2.5 rounded bg-white/[0.05] w-1/2" />
-                </div>
-              </div>
-              <div className="h-3 w-10 rounded bg-white/[0.06]" />
-            </div>
+            <div key={n} className="h-14 rounded-2xl bg-white/[0.04] animate-pulse" />
           ))}
         </div>
       ) : error ? (
         <div
           data-testid="search-error-state"
-          className="rounded-xl border border-red-500/30 bg-[#14181F] p-6 text-center space-y-3"
+          className="py-10 text-center space-y-4"
         >
           <p className="text-sm text-red-200">{error}</p>
           <button
             type="button"
             onClick={() => triggerImmediateSearch()}
-            className="rounded-lg border border-white/12 px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.04]"
+            className="glass-pill rounded-full px-5 py-2 text-xs font-medium text-white hover:bg-white/20"
           >
-            Retry Search
+            Try Again
           </button>
         </div>
-      ) : hasSearched && results.length === 0 ? (
+      ) : hasSearched && results.length === 0 && artists.length === 0 ? (
         <div
           data-testid="search-empty-state"
-          className="rounded-xl border border-white/[0.07] bg-[#14181F]/50 p-10 text-center space-y-3"
+          className="py-12 text-center space-y-4"
         >
-          <p className="font-display text-base font-semibold text-[#F1F3F5]">
-            No tracks found for &quot;{trimmed}&quot;
-          </p>
-          <p className="text-xs text-[#939BA6]">
-            Check spelling or try another song title or artist name.
+          <p className="font-display text-base font-semibold text-white">
+            No results for &quot;{trimmed}&quot;
           </p>
           <button
             type="button"
             onClick={() => onSearchChange('')}
-            className="rounded-lg border border-white/12 px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.05]"
+            className="glass-pill rounded-full px-5 py-2 text-xs font-medium text-white hover:bg-white/20"
           >
-            Clear Search
+            Clear
           </button>
         </div>
       ) : (
-        <div
-          data-testid="search-results-list"
-          className="divide-y divide-white/[0.06] border-y border-white/[0.07]"
-        >
-          {results.map((item) => {
-            const candidateId =
-              item.catalogTrackId ?? hashVideoIdToTrackId(item.videoId || item.title);
-            const isActive = currentTrackId === candidateId;
-            return (
-              <div
-                key={`${item.source}-${item.videoId}-${item.title}`}
-                data-testid={`search-result-${item.videoId}`}
-                className="flex items-center justify-between gap-4 px-2 py-3 transition-colors hover:bg-white/[0.03]"
+        <div className="space-y-10">
+          {/* Spotify-Inspired Borderless Artists Section */}
+          {artists.length > 0 && (
+            <section aria-labelledby="search-artists-heading" className="space-y-4">
+              <h2
+                id="search-artists-heading"
+                className="font-display text-lg font-semibold text-white px-1"
               >
-                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                Artists
+              </h2>
+              <div
+                data-testid="search-artists-list"
+                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3"
+              >
+                {artists.slice(0, 6).map((artist) => (
                   <button
+                    key={artist.id}
                     type="button"
-                    onClick={() => handlePlaySearchItem(item)}
-                    aria-label={
-                      isActive && isPlaying
-                        ? `Pause ${item.title}`
-                        : `Play ${item.title} by ${item.artistName}`
+                    onClick={() =>
+                      dispatch(
+                        openYouTubeArtist({
+                          id: artist.id,
+                          channelId: artist.channelId,
+                          name: artist.name,
+                          imageUrl: artist.imageUrl,
+                        })
+                      )
                     }
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/10 text-[#F1F3F5] hover:border-white/25"
-                    style={
-                      isActive
-                        ? { borderColor: 'var(--gors-accent)', color: 'var(--gors-accent)' }
-                        : undefined
-                    }
+                    className="group flex flex-col items-center gap-3 rounded-2xl p-3 text-center transition-colors hover:bg-white/[0.05]"
                   >
-                    {isActive && isPlaying ? (
-                      <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    {artist.imageUrl ? (
+                      <img
+                        src={artist.imageUrl}
+                        alt={artist.name}
+                        referrerPolicy="no-referrer"
+                        className="h-24 w-24 rounded-full object-cover shadow-lg transition-transform duration-300 group-hover:scale-[1.04]"
+                      />
                     ) : (
-                      <Play className="h-3.5 w-3.5 fill-current ml-0.5" aria-hidden="true" />
+                      <div className="flex h-24 w-24 items-center justify-center rounded-full bg-white/[0.07] text-white/60">
+                        <User className="h-8 w-8" aria-hidden="true" />
+                      </div>
                     )}
-                  </button>
-
-                  {item.thumbnailUrl ? (
-                    <img
-                      src={item.thumbnailUrl}
-                      alt={item.title}
-                      referrerPolicy="no-referrer"
-                      className="h-11 w-11 shrink-0 rounded-md object-cover border border-white/10"
-                    />
-                  ) : (
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#1B2029] text-xs font-mono-tabular text-[#939BA6]">
-                      YT
+                    <div className="w-full min-w-0">
+                      <p className="truncate text-sm font-semibold text-white">
+                        {artist.name}
+                      </p>
+                      <p className="text-[11px] text-white/50">Artist</p>
                     </div>
-                  )}
-
-                  <div className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handlePlaySearchItem(item)}
-                      className="block max-w-full truncate text-left text-sm font-medium hover:underline"
-                      style={isActive ? { color: 'var(--gors-accent)' } : { color: '#F1F3F5' }}
-                    >
-                      {item.title}
-                    </button>
-                    <p className="truncate text-xs text-[#939BA6]">
-                      {item.artistName} · {item.channelTitle}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="text-xs font-mono-tabular text-[#939BA6]">
-                    {formatTimecode(item.durationSec)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveToPlaylist(item)}
-                    aria-label={`Save ${item.title} to playlist`}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#939BA6] hover:bg-white/[0.04] hover:text-[#F1F3F5]"
-                  >
-                    <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handlePlaySearchItem(item)}
-                    className="rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-[#F1F3F5] hover:bg-white/[0.05]"
-                  >
-                    {isActive && isPlaying ? 'Pause' : 'Play'}
-                  </button>
-                </div>
+                ))}
               </div>
-            );
-          })}
+            </section>
+          )}
+
+          {/* Clean Transparent Songs List */}
+          <section aria-labelledby="search-songs-heading" className="space-y-3">
+            <h2
+              id="search-songs-heading"
+              className="font-display text-lg font-semibold text-white px-1"
+            >
+              Songs
+            </h2>
+            <div data-testid="search-results-list" className="space-y-1">
+              {results.map((item, idx) => {
+                const candidateId =
+                  item.catalogTrackId ?? hashVideoIdToTrackId(item.videoId || item.title);
+                const isActive = currentTrackId === candidateId;
+                return (
+                  <div
+                    key={`${item.source}-${item.videoId}-${idx}`}
+                    data-testid={`search-result-${item.videoId}`}
+                    className="group flex items-center justify-between gap-4 rounded-2xl px-3 sm:px-4 py-2.5 transition-colors hover:bg-white/[0.06]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePlaySearchItem(item)}
+                        aria-label={
+                          isActive && isPlaying
+                            ? `Pause ${item.title}`
+                            : `Play ${item.title} by ${item.artistName}`
+                        }
+                        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+                          isActive
+                            ? 'bg-white text-[#080A0F]'
+                            : 'text-white/65 hover:bg-white/15 hover:text-white'
+                        }`}
+                      >
+                        {isActive && isPlaying ? (
+                          <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Play className="h-4 w-4 fill-current ml-0.5" aria-hidden="true" />
+                        )}
+                      </button>
+
+                      {item.thumbnailUrl ? (
+                        <img
+                          src={item.thumbnailUrl}
+                          alt={item.title}
+                          referrerPolicy="no-referrer"
+                          className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] text-white/55">
+                          <Music2 className="h-4 w-4" aria-hidden="true" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handlePlaySearchItem(item)}
+                          className="block max-w-full truncate text-left text-sm font-medium text-white hover:opacity-85"
+                          style={isActive ? { color: 'var(--gors-accent)' } : undefined}
+                        >
+                          {item.title}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatch(
+                              openYouTubeArtist({
+                                id: item.channelId || item.artistName,
+                                channelId: item.channelId || '',
+                                name: item.artistName,
+                                imageUrl: item.thumbnailUrl,
+                              })
+                            )
+                          }
+                          className="truncate text-xs text-white/55 hover:text-white transition-colors"
+                        >
+                          {item.artistName}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="text-xs font-mono-tabular text-white/50">
+                        {formatTimecode(item.durationSec)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveToPlaylist(item)}
+                        aria-label={`Save ${item.title} to playlist`}
+                        title="Save to playlist"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white transition-colors"
+                      >
+                        <ListPlus className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         </div>
       )}
     </div>

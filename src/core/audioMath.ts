@@ -199,3 +199,27 @@ export function getLyricLineVisualParams(
     blurPx,
   };
 }
+
+/**
+ * Splits a lyric line into words and computes the currently active word index
+ * from normalized 0..1 line progress so spoken words highlight/rise while
+ * upcoming words in the same line remain blurred.
+ */
+export function computeLyricWordState(
+  text: string,
+  lineProgress: number
+): {
+  words: string[];
+  activeWordIndex: number;
+} {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) {
+    return { words: [], activeWordIndex: -1 };
+  }
+  if (words.length === 1) {
+    return { words, activeWordIndex: 0 };
+  }
+  const p = clamp(lineProgress, 0, 0.9999);
+  const activeWordIndex = Math.min(words.length - 1, Math.floor(p * words.length));
+  return { words, activeWordIndex };
+}

@@ -12,6 +12,7 @@ import {
   findActiveLyricIndex,
   formatTimecode,
   computeLyricLineState,
+  computeLyricWordState,
   getLyricLineVisualParams,
 } from './audioMath';
 import { MemorySearchCache, extractYouTubeDurationSec } from './searchCache';
@@ -24,6 +25,11 @@ import {
 } from './security';
 import { parsePlaylistImportInput } from './playlistParser';
 import { hashVideoIdToTrackId, youtubeItemToTrackDTO } from './youtubeTrack';
+import {
+  buildTimedLinesFromPlain,
+  normalizeTrackForLrclib,
+  parseLrcContent,
+} from './lrclib';
 
 const sampleCatalog: TrackMatchCandidate[] = [
   {
@@ -126,6 +132,16 @@ test('Synced lyrics lookup, character progress, and moving blur visual parameter
   assert.equal(neighborVisual.isActive, false);
   assert.ok(neighborVisual.blurPx > 0);
   assert.ok(neighborVisual.opacity < 0.6);
+
+  const wordStart = computeLyricWordState('One two three four', 0);
+  assert.deepEqual(wordStart.words, ['One', 'two', 'three', 'four']);
+  assert.equal(wordStart.activeWordIndex, 0);
+
+  const wordMid = computeLyricWordState('One two three four', 0.55);
+  assert.equal(wordMid.activeWordIndex, 2);
+
+  const wordEnd = computeLyricWordState('One two three four', 1);
+  assert.equal(wordEnd.activeWordIndex, 3);
 });
 
 test('MemorySearchCache normalizes keys, expires TTL entries, and evicts oldest on capacity', () => {
@@ -213,4 +229,31 @@ test('youtubeItemToTrackDTO produces playable TrackDTO with YouTube video ID and
   assert.equal(dto.title, 'Never Gonna Give You Up');
   assert.equal(dto.artist.name, 'Rick Astley');
   assert.equal(dto.durationSec, 213);
+});
+
+test('normalizeTrackForLrclib cleans YouTube video suffixes and extracts artist/title', () => {
+  const cleaned = normalizeTrackForLrclib(
+    'Rick Astley - Never Gonna Give You Up (Official Video) [4K Remaster]',
+    'Rick Astley - Topic'
+  );
+  assert.equal(cleaned.artist, 'Rick Astley');
+  assert.equal(cleaned.title, 'Never Gonna Give You Up');
+});
+
+test('parseLrcContent parses sorted synced timestamps and supports plain fallback', () => {
+  const lrc = `
+[ar:Daft Punk]
+[00:25.50] Second line
+[00:10.20][01:05.00] Repeated chorus
+  `;
+  const lines = parseLrcContent(lrc);
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0].timeSec, 10.2);
+  assert.equal(lines[0].text, 'Repeated chorus');
+  assert.equal(lines[1].timeSec, 25.5);
+  assert.equal(lines[2].timeSec, 65);
+
+  const plain = buildTimedLinesFromPlain('Line A\nLine B', 60);
+  assert.equal(plain.length, 2);
+  assert.ok(plain[0].timeSec < plain[1].timeSec);
 });

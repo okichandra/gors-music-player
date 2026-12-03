@@ -2,14 +2,14 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --gors-canvas: #0b0d10;
-  --gors-surface: #14181f;
-  --gors-surface-elevated: #1b2029;
-  --gors-border: rgba(255, 255, 255, 0.08);
-  --gors-text: #f1f3f5;
-  --gors-muted: #939ba6;
-  --gors-accent: #d99b52;
-  --gors-accent-muted: rgba(217, 155, 82, 0.14);
+  --gors-canvas: #080a0f;
+  --gors-surface: rgba(255, 255, 255, 0.06);
+  --gors-surface-elevated: rgba(255, 255, 255, 0.1);
+  --gors-border: rgba(255, 255, 255, 0.14);
+  --gors-text: #f5f7fa;
+  --gors-muted: rgba(245, 247, 250, 0.62);
+  --gors-accent: #e5a95e;
+  --gors-accent-muted: rgba(229, 169, 94, 0.16);
 }
 
 @layer base {
@@ -17,6 +17,7 @@
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     background-color: var(--gors-canvas);
     color: var(--gors-text);
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, .font-display {
@@ -34,7 +35,32 @@
   }
 }
 
-/* Custom range slider without glow */
+/* Lightweight frosted glass primitives reserved for floating pills/controls */
+.glass-pill {
+  background-color: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+/* GPU-only word slide-up animation for synced lyrics */
+@keyframes gors-word-rise {
+  0% {
+    opacity: 0.42;
+    transform: translate3d(0, 11px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.gors-word-rise {
+  animation: gors-word-rise 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+/* Custom translucent range slider without glow */
 input[type='range'].gors-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -44,8 +70,8 @@ input[type='range'].gors-slider {
 
 input[type='range'].gors-slider::-webkit-slider-runnable-track {
   height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
 }
 
 input[type='range'].gors-slider::-webkit-slider-thumb {
@@ -55,12 +81,12 @@ input[type='range'].gors-slider::-webkit-slider-thumb {
   height: 12px;
   margin-top: -4px;
   border-radius: 9999px;
-  background: var(--gors-accent);
-  border: 2px solid #0b0d10;
+  background: #f5f7fa;
+  border: 2px solid rgba(8, 10, 15, 0.5);
 }
 
 input[type='range'].gors-slider:focus-visible {
-  outline: 2px solid var(--gors-accent);
+  outline: 2px solid rgba(255, 255, 255, 0.55);
   outline-offset: 4px;
 }
 

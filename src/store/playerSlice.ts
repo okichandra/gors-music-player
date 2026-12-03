@@ -54,6 +54,21 @@ export interface TrackDTO {
   youtubeChannelTitle?: string;
 }
 
+export interface SelectedYouTubeArtist {
+  id: string;
+  channelId: string;
+  name: string;
+  imageUrl: string;
+}
+
+export interface SelectedYouTubeAlbum {
+  id: string;
+  playlistId: string;
+  title: string;
+  artistName: string;
+  coverUrl: string;
+}
+
 export interface PlayerState {
   catalog: TrackDTO[];
   catalogLoading: boolean;
@@ -84,6 +99,8 @@ export interface PlayerState {
   activeView: GorsView;
   selectedArtistSlug: string | null;
   selectedAlbumSlug: string | null;
+  selectedYouTubeArtist: SelectedYouTubeArtist | null;
+  selectedYouTubeAlbum: SelectedYouTubeAlbum | null;
 }
 
 const initialState: PlayerState = {
@@ -116,6 +133,8 @@ const initialState: PlayerState = {
   activeView: 'discover',
   selectedArtistSlug: null,
   selectedAlbumSlug: null,
+  selectedYouTubeArtist: null,
+  selectedYouTubeAlbum: null,
 };
 
 const playerSlice = createSlice({
@@ -248,10 +267,22 @@ const playerSlice = createSlice({
     },
     openArtistView(state, action: PayloadAction<string>) {
       state.selectedArtistSlug = action.payload;
+      state.selectedYouTubeArtist = null;
       state.activeView = 'artist';
     },
     openAlbumView(state, action: PayloadAction<string>) {
       state.selectedAlbumSlug = action.payload;
+      state.selectedYouTubeAlbum = null;
+      state.activeView = 'album';
+    },
+    openYouTubeArtist(state, action: PayloadAction<SelectedYouTubeArtist>) {
+      state.selectedYouTubeArtist = action.payload;
+      state.selectedArtistSlug = null;
+      state.activeView = 'artist';
+    },
+    openYouTubeAlbum(state, action: PayloadAction<SelectedYouTubeAlbum>) {
+      state.selectedYouTubeAlbum = action.payload;
+      state.selectedAlbumSlug = null;
       state.activeView = 'album';
     },
   },
@@ -288,6 +319,8 @@ export const {
   navigateView,
   openArtistView,
   openAlbumView,
+  openYouTubeArtist,
+  openYouTubeAlbum,
 } = playerSlice.actions;
 
 export default playerSlice.reducer;
