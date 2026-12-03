@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Languages, Music2, Sparkles } from 'lucide-react';
 import {
+  computeLyricCharState,
   computeLyricLineState,
-  computeLyricWordState,
   getLyricLineVisualParams,
   type LyricLine,
 } from '../core/audioMath';
@@ -213,9 +213,10 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
             );
             const translated =
               targetLang !== 'original' ? line.translations?.[targetLang] : undefined;
-            const { words, activeWordIndex } = isActive
-              ? computeLyricWordState(line.text, lineProgress)
-              : { words: [], activeWordIndex: -1 };
+            const { wordGroups, activeCharIndex } =
+              isActive && !line.isInstrumental
+                ? computeLyricCharState(line.text, lineProgress)
+                : { wordGroups: [], activeCharIndex: -1 };
 
             return (
               <button
@@ -223,7 +224,9 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                 ref={isActive ? activeLineRef : undefined}
                 type="button"
                 onClick={() => onSeek(line.timeSec)}
+                aria-label={line.isInstrumental ? 'Instrumental break' : line.text}
                 data-lyric-active={isActive ? 'true' : 'false'}
+                data-lyric-instrumental={line.isInstrumental ? 'true' : 'false'}
                 data-blur-px={blurPx}
                 style={{
                   opacity: isActive ? 1 : opacity,
@@ -232,36 +235,65 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                 className="block w-full bg-transparent border-0 px-2 py-2 text-left transition-[filter,opacity] duration-500 ease-out hover:!opacity-100 hover:!blur-none focus:outline-none"
               >
                 <div className="space-y-1.5">
-                  {isActive ? (
+                  {line.isInstrumental ? (
+                    <div
+                      data-testid={isActive ? 'active-instrumental-line' : undefined}
+                      className={`inline-flex items-center gap-2.5 py-2 ${
+                        isActive ? 'opacity-100' : 'opacity-65'
+                      }`}
+                    >
+                      {[0, 1, 2].map((dotIdx) => (
+                        <span
+                          key={dotIdx}
+                          className={`inline-block rounded-full bg-white ${
+                            isActive ? 'h-2.5 w-2.5 gors-inst-dot' : 'h-1.5 w-1.5 opacity-60'
+                          }`}
+                          style={
+                            isActive
+                              ? { animationDelay: `${dotIdx * 240}ms` }
+                              : undefined
+                          }
+                        />
+                      ))}
+                    </div>
+                  ) : isActive ? (
                     <p
                       data-testid="active-lyric-line"
                       className="font-display text-2xl sm:text-4xl font-bold leading-snug tracking-tight"
                     >
-                      {words.map((word, wordIdx) => {
-                        const isLit = wordIdx <= activeWordIndex;
-                        return (
-                          <span
-                            key={`${index}-${wordIdx}-${isLit ? 'lit' : 'dim'}`}
-                            data-lyric-word-lit={isLit ? 'true' : 'false'}
-                            className={`inline-block mr-[0.28em] transition-[filter,opacity,color,transform] duration-300 ${
-                              isLit ? 'gors-word-rise' : ''
-                            }`}
-                            style={{
-                              color: isLit ? '#FFFFFF' : 'rgba(255, 255, 255, 0.36)',
-                              opacity: isLit ? 1 : 0.42,
-                              filter:
-                                !isLit && lyricsMovingBlur
-                                  ? 'blur(2.6px)'
-                                  : 'blur(0px)',
-                              transform: isLit
-                                ? undefined
-                                : 'translate3d(0, 4px, 0)',
-                            }}
-                          >
-                            {word}
-                          </span>
-                        );
-                      })}
+                      {wordGroups.map((group, wordIdx) => (
+                        <span
+                          key={`${index}-w-${wordIdx}`}
+                          className="inline-block whitespace-nowrap mr-[0.28em]"
+                        >
+                          {group.chars.map((char, charOffset) => {
+                            const globalCharIdx = group.startCharIndex + charOffset;
+                            const isLit = globalCharIdx <= activeCharIndex;
+                            return (
+                              <span
+                                key={`${index}-c-${globalCharIdx}`}
+                                data-lyric-char-lit={isLit ? 'true' : 'false'}
+                                className={`inline-block transition-[filter,opacity,color,transform] duration-200 ${
+                                  isLit ? 'gors-char-rise' : ''
+                                }`}
+                                style={{
+                                  color: isLit ? '#FFFFFF' : 'rgba(255, 255, 255, 0.36)',
+                                  opacity: isLit ? 1 : 0.42,
+                                  filter:
+                                    !isLit && lyricsMovingBlur
+                                      ? 'blur(2.6px)'
+                                      : 'blur(0px)',
+                                  transform: isLit
+                                    ? undefined
+                                    : 'translate3d(0, 4px, 0)',
+                                }}
+                              >
+                                {char}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      ))}
                     </p>
                   ) : (
                     <p className="font-display text-xl sm:text-2xl font-medium leading-snug text-white/80">
@@ -269,7 +301,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                     </p>
                   )}
 
-                  {translated && (
+                  {translated && !line.isInstrumental && (
                     <p
                       className={`text-sm ${
                         isActive ? 'text-white/90 font-medium' : 'text-white/50'

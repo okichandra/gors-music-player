@@ -1,8 +1,12 @@
 export interface ParsedLyricLine {
   timeSec: number;
   text: string;
+  isInstrumental?: boolean;
   translations?: Record<string, string>;
 }
+
+const INSTRUMENTAL_MARKER_REGEX =
+  /^(?:[♪♫🎵•.\-~…\s]+|\(?\s*instrumental(?:\s+break|\s+interlude)?\s*\)?)$/i;
 
 export interface CleanedTrackQuery {
   title: string;
@@ -34,24 +38,19 @@ export function normalizeTrackForLrclib(
   }
   title = title.replace(/\s{2,}/g, ' ').trim();
 
-  // Many YouTube music videos format title as "Artist - Song Name"
+  // Many YouTube music videos format title as "Artist - Song Name" even when uploaded by third-party lyric channels
   const dashSplit = title.split(/\s+[-–—]\s+/);
   if (dashSplit.length >= 2) {
     const candidateArtist = dashSplit[0].trim();
     const candidateTitle = dashSplit.slice(1).join(' - ').trim();
-    if (candidateArtist && candidateTitle) {
-      if (
-        !artist ||
-        artist.toLowerCase() === 'youtube artist' ||
-        artist.toLowerCase() === 'youtube music' ||
-        title.toLowerCase().includes(artist.toLowerCase()) ||
-        candidateArtist.toLowerCase().includes(artist.toLowerCase()) ||
-        artist.toLowerCase().includes(candidateArtist.toLowerCase()) ||
-        artist.toLowerCase().endsWith('official')
-      ) {
-        artist = candidateArtist;
-        title = candidateTitle;
-      }
+    const looksLikeVersionSuffix =
+      /^(?:live|acoustic|remix|instrumental|karaoke|cover|sped\s*up|slowed|reverb|extended|radio\s*edit|clean|explicit|remaster|part\s*\d+|pt\.?\s*\d+|chapter|episode)\b/i.test(
+        candidateTitle
+      );
+
+    if (candidateArtist && candidateTitle && !looksLikeVersionSuffix) {
+      artist = candidateArtist;
+      title = candidateTitle;
     }
   }
 
@@ -63,7 +62,8 @@ export function normalizeTrackForLrclib(
 
 /**
  * Parses standard LRC format ("[mm:ss.xx] lyric line") into sorted time-synced lines.
- * Supports multiple timestamps on a single line (e.g. "[00:12.00][01:02.50] Chorus").
+ * Preserves blank/instrumental timestamped lines (e.g. "[02:28.06]") as instrumental breaks
+ * so preceding vocal lines do not stretch or appear delayed.
  */
 export function parseLrcContent(lrcText: string): ParsedLyricLine[] {
   if (!lrcText || !lrcText.trim()) return [];
@@ -77,7 +77,7 @@ export function parseLrcContent(lrcText: string): ParsedLyricLine[] {
     if (matches.length === 0) continue;
 
     const cleanText = rawLine.replace(timestampRegex, '').trim();
-    if (!cleanText) continue;
+    const isInstrumental = !cleanText || INSTRUMENTAL_MARKER_REGEX.test(cleanText);
 
     for (const match of matches) {
       const minutes = Number(match[1]);
@@ -92,13 +92,28 @@ export function parseLrcContent(lrcText: string): ParsedLyricLine[] {
 
       const timeSec = Math.round((minutes * 60 + seconds + millis / 1000) * 100) / 100;
       if (Number.isFinite(timeSec)) {
-        parsed.push({ timeSec, text: cleanText });
+        parsed.push({
+          timeSec,
+          text: isInstrumental ? '' : cleanText,
+          ...(isInstrumental ? { isInstrumental: true } : {}),
+        });
       }
     }
   }
 
   parsed.sort((a, b) => a.timeSec - b.timeSec);
-  return parsed;
+
+  // Collapse consecutive instrumental breaks so only one pause cue appears per gap
+  const compacted: ParsedLyricLine[] = [];
+  for (const item of parsed) {
+    const prev = compacted[compacted.length - 1];
+    if (prev?.isInstrumental && item.isInstrumental) {
+      continue;
+    }
+    compacted.push(item);
+  }
+
+  return compacted;
 }
 
 /**

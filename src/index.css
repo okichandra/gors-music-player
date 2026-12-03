@@ -60,6 +60,37 @@
   will-change: transform, opacity;
 }
 
+@keyframes gors-char-rise {
+  0% {
+    opacity: 0.45;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.gors-char-rise {
+  animation: gors-char-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes gors-inst-pulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.gors-inst-dot {
+  animation: gors-inst-pulse 1.6s ease-in-out infinite;
+}
+
 /* Custom translucent range slider without glow */
 input[type='range'].gors-slider {
   -webkit-appearance: none;

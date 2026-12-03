@@ -127,6 +127,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
       }
     };
 
+    let lastReportedSec = -1;
     const startProgressTimer = () => {
       clearProgressTimer();
       progressTimer = window.setInterval(() => {
@@ -135,7 +136,8 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         try {
           const cur = p.getCurrentTime();
           const dur = p.getDuration();
-          if (Number.isFinite(cur)) {
+          if (Number.isFinite(cur) && Math.abs(cur - lastReportedSec) >= 0.05) {
+            lastReportedSec = cur;
             dispatch(
               setPlaybackProgress({
                 currentTimeSec: cur,
@@ -146,7 +148,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         } catch {
           // Ignore transient player polling
         }
-      }, 300);
+      }, 120);
     };
 
     const applyOpts = (

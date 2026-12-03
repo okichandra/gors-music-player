@@ -11,6 +11,7 @@ import {
   computePlaybackPitchRate,
   findActiveLyricIndex,
   formatTimecode,
+  computeLyricCharState,
   computeLyricLineState,
   computeLyricWordState,
   getLyricLineVisualParams,
@@ -142,6 +143,16 @@ test('Synced lyrics lookup, character progress, and moving blur visual parameter
 
   const wordEnd = computeLyricWordState('One two three four', 1);
   assert.equal(wordEnd.activeWordIndex, 3);
+
+  const charStart = computeLyricCharState('Always remember', 0);
+  assert.equal(charStart.totalChars, 14);
+  assert.equal(charStart.activeCharIndex, 0);
+
+  const charMid = computeLyricCharState('Always remember', 0.5);
+  assert.equal(charMid.activeCharIndex, 7); // "Always re" active while remaining chars blur
+
+  const charEnd = computeLyricCharState('Always remember', 1);
+  assert.equal(charEnd.activeCharIndex, 13);
 });
 
 test('MemorySearchCache normalizes keys, expires TTL entries, and evicts oldest on capacity', () => {
@@ -238,6 +249,13 @@ test('normalizeTrackForLrclib cleans YouTube video suffixes and extracts artist/
   );
   assert.equal(cleaned.artist, 'Rick Astley');
   assert.equal(cleaned.title, 'Never Gonna Give You Up');
+
+  const thirdParty = normalizeTrackForLrclib(
+    'Counting Crows - A Long December (Lyrics)',
+    'Infinite Music'
+  );
+  assert.equal(thirdParty.artist, 'Counting Crows');
+  assert.equal(thirdParty.title, 'A Long December');
 });
 
 test('parseLrcContent parses sorted synced timestamps and supports plain fallback', () => {
@@ -256,4 +274,25 @@ test('parseLrcContent parses sorted synced timestamps and supports plain fallbac
   const plain = buildTimedLinesFromPlain('Line A\nLine B', 60);
   assert.equal(plain.length, 2);
   assert.ok(plain[0].timeSec < plain[1].timeSec);
+
+  const lrcWithInstrumental = `
+[02:23.05] It's been a long, lonely December
+[02:28.06]
+[02:29.50] ♪
+[02:39.56] I miss your face, you're in my head
+  `;
+  const instLines = parseLrcContent(lrcWithInstrumental);
+  assert.equal(instLines.length, 3);
+  assert.equal(instLines[0].text, "It's been a long, lonely December");
+  assert.equal(instLines[1].isInstrumental, true);
+  assert.equal(instLines[1].timeSec, 148.06);
+  assert.equal(instLines[2].text, "I miss your face, you're in my head");
+
+  // Verify 02:23.05 ends cleanly at 02:28.06 instead of stretching to 02:39.56
+  const vocalEnd = computeLyricLineState(instLines, 148.0, 260);
+  assert.equal(vocalEnd.activeIndex, 0);
+  assert.ok(vocalEnd.lineProgress > 0.98);
+
+  const duringInstrumental = computeLyricLineState(instLines, 152.0, 260);
+  assert.equal(duringInstrumental.activeIndex, 1);
 });

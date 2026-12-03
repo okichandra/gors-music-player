@@ -1,6 +1,7 @@
 export interface LyricLine {
   timeSec: number;
   text: string;
+  isInstrumental?: boolean;
   translations?: Record<string, string>;
 }
 
@@ -200,10 +201,58 @@ export function getLyricLineVisualParams(
   };
 }
 
+export interface LyricWordChars {
+  word: string;
+  chars: string[];
+  startCharIndex: number;
+}
+
+/**
+ * Splits a lyric line into word groups with per-character global indices and computes
+ * `activeCharIndex` from normalized 0..1 line progress for character-by-character follow-through.
+ */
+export function computeLyricCharState(
+  text: string,
+  lineProgress: number
+): {
+  wordGroups: LyricWordChars[];
+  totalChars: number;
+  activeCharIndex: number;
+} {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) {
+    return { wordGroups: [], totalChars: 0, activeCharIndex: -1 };
+  }
+
+  const wordGroups: LyricWordChars[] = [];
+  let cursor = 0;
+  for (const word of words) {
+    const chars = Array.from(word);
+    wordGroups.push({
+      word,
+      chars,
+      startCharIndex: cursor,
+    });
+    cursor += chars.length;
+  }
+
+  const totalChars = cursor;
+  if (totalChars <= 1) {
+    return { wordGroups, totalChars, activeCharIndex: totalChars - 1 };
+  }
+
+  const p = clamp(lineProgress, 0, 1);
+  const activeCharIndex =
+    p >= 0.96
+      ? totalChars - 1
+      : Math.min(totalChars - 1, Math.floor(p * totalChars));
+
+  return { wordGroups, totalChars, activeCharIndex };
+}
+
 /**
  * Splits a lyric line into words and computes the currently active word index
- * from normalized 0..1 line progress so spoken words highlight/rise while
- * upcoming words in the same line remain blurred.
+ * from normalized 0..1 line progress.
  */
 export function computeLyricWordState(
   text: string,

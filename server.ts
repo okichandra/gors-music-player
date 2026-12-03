@@ -613,20 +613,33 @@ app.post('/api/lyrics/translate', async (req, res) => {
 
   const lines = rawLines
     .slice(0, 120)
-    .map((l: { timeSec?: unknown; text?: unknown; translations?: Record<string, string> }) => ({
-      timeSec: Number(l?.timeSec) || 0,
-      text: typeof l?.text === 'string' ? l.text : '',
-      translations: l?.translations && typeof l.translations === 'object' ? { ...l.translations } : {},
-    }));
+    .map(
+      (l: {
+        timeSec?: unknown;
+        text?: unknown;
+        isInstrumental?: unknown;
+        translations?: Record<string, string>;
+      }) => ({
+        timeSec: Number(l?.timeSec) || 0,
+        text: typeof l?.text === 'string' ? l.text : '',
+        isInstrumental: Boolean(l?.isInstrumental),
+        translations:
+          l?.translations && typeof l.translations === 'object' ? { ...l.translations } : {},
+      })
+    );
 
   let translatedTexts: string[] | null = null;
   if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY') {
     try {
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const promptLines = lines.map((l: { text: string }, idx: number) => `${idx}: ${l.text}`).join('\n');
+      const promptLines = lines
+        .map((l: { text: string; isInstrumental: boolean }, idx: number) =>
+          `${idx}: ${l.isInstrumental ? '' : l.text}`
+        )
+        .join('\n');
       const response = await ai.models.generateContent({
         model: 'gemini-2.5-flash',
-        contents: `Translate each numbered lyric line accurately into language code "${targetLang}". Return ONLY a JSON array of strings matching the exact line order.\n\n${promptLines}`,
+        contents: `Translate each numbered lyric line accurately into language code "${targetLang}". Keep empty lines empty. Return ONLY a JSON array of strings matching the exact line order.\n\n${promptLines}`,
         config: { responseMimeType: 'application/json' },
       });
       const parsed = JSON.parse(response.text || '[]') as unknown;
@@ -639,14 +652,27 @@ app.post('/api/lyrics/translate', async (req, res) => {
   }
 
   const tag = targetLang.toUpperCase();
-  const updated = lines.map((line: { timeSec: number; text: string; translations: Record<string, string> }, idx: number) => ({
-    timeSec: line.timeSec,
-    text: line.text,
-    translations: {
-      ...line.translations,
-      [targetLang]: translatedTexts ? translatedTexts[idx] : `[${tag}] ${line.text}`,
-    },
-  }));
+  const updated = lines.map(
+    (
+      line: {
+        timeSec: number;
+        text: string;
+        isInstrumental: boolean;
+        translations: Record<string, string>;
+      },
+      idx: number
+    ) => ({
+      timeSec: line.timeSec,
+      text: line.text,
+      ...(line.isInstrumental ? { isInstrumental: true } : {}),
+      translations: line.isInstrumental
+        ? line.translations
+        : {
+            ...line.translations,
+            [targetLang]: translatedTexts ? translatedTexts[idx] : `[${tag}] ${line.text}`,
+          },
+    })
+  );
 
   res.json({ targetLang, lines: updated });
 });

@@ -108,7 +108,7 @@ export async function fetchLyricsFromLrclib(params: {
 }): Promise<LrclibResult> {
   const cleaned = normalizeTrackForLrclib(params.title, params.artist);
   const durationSec = Math.round(params.durationSec || 0);
-  const cacheKey = `${cleaned.artist}::${cleaned.title}::${durationSec}`;
+  const cacheKey = `v2:${cleaned.artist}::${cleaned.title}::${durationSec}`;
   const cached = lrclibCache.get(cacheKey);
   if (cached) return cached;
 
