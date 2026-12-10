@@ -136,7 +136,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
               style={{
                 height: `${isHead ? Math.min(100, heightPct + 12) : heightPct}%`,
                 backgroundColor: isPlayed
-                  ? 'var(--gors-accent, #E5A95E)'
+                  ? 'var(--gors-accent, #7C9CF5)'
                   : isHovered
                   ? 'rgba(255, 255, 255, 0.48)'
                   : 'rgba(255, 255, 255, 0.2)',

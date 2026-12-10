@@ -182,14 +182,19 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
         </div>
       </section>
 
-      {/* Spotify-Style Action Strip directly on Canvas */}
+      {/* Editorial Action Strip directly on Canvas */}
       <div className="flex flex-wrap items-center gap-4 px-2">
         {tracks.length > 0 && (
           <button
             type="button"
             onClick={handlePlayAll}
             aria-label={`Play ${artistName}`}
-            className="inline-flex h-13 w-13 items-center justify-center rounded-full bg-[#1ED760] text-[#080A0F] transition-transform hover:scale-105"
+            data-testid="artist-play-button"
+            className="inline-flex h-13 w-13 items-center justify-center rounded-full shadow-lg transition-transform hover:scale-105"
+            style={{
+              backgroundColor: 'var(--gors-accent, #7C9CF5)',
+              color: 'var(--gors-accent-fg, #080A0F)',
+            }}
           >
             <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
           </button>
@@ -209,9 +214,10 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
           onClick={() => dispatch(toggleShuffle())}
           aria-label="Shuffle artist tracks"
           aria-pressed={shuffle}
-          className={`inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
-            shuffle ? 'text-[#1ED760]' : 'text-white/65 hover:text-white'
-          }`}
+          className="inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:text-white"
+          style={{
+            color: shuffle ? 'var(--gors-accent, #7C9CF5)' : 'rgba(255,255,255,0.65)',
+          }}
         >
           <Shuffle className="h-5 w-5" aria-hidden="true" />
         </button>
@@ -279,7 +285,11 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
                     <span
                       className="w-5 text-right text-xs font-mono-tabular shrink-0"
-                      style={{ color: isActive ? '#1ED760' : 'rgba(255,255,255,0.55)' }}
+                      style={{
+                        color: isActive
+                          ? 'var(--gors-accent, #7C9CF5)'
+                          : 'rgba(255,255,255,0.55)',
+                      }}
                     >
                       {idx + 1}
                     </span>
@@ -322,7 +332,9 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
                         type="button"
                         onClick={() => handlePlayItem(track)}
                         className="block max-w-full truncate text-left text-sm font-medium"
-                        style={{ color: isActive ? '#1ED760' : '#FFFFFF' }}
+                        style={{
+                          color: isActive ? 'var(--gors-accent, #7C9CF5)' : '#FFFFFF',
+                        }}
                       >
                         {track.title}
                       </button>

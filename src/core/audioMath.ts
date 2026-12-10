@@ -1,7 +1,17 @@
+export interface LyricWordTiming {
+  text: string;
+  startSec: number;
+  endSec: number;
+  isBackground?: boolean;
+  spaceAfter?: boolean;
+}
+
 export interface LyricLine {
   timeSec: number;
+  endSec?: number;
   text: string;
   isInstrumental?: boolean;
+  words?: LyricWordTiming[];
   translations?: Record<string, string>;
 }
 

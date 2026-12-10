@@ -65,7 +65,7 @@ export function youtubeItemToTrackDTO(item: YouTubeTrackInput): TrackDTO {
       title: item.channelTitle || 'YouTube Audio Stream',
       releaseYear: new Date().getFullYear(),
       coverUrl: cover,
-      dominantColor: '#D99B52',
+      dominantColor: '#7C9CF5',
       secondaryColor: '#1B2029',
       genre: 'YouTube Music',
       label: 'YouTube Data API',

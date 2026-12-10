@@ -146,11 +146,17 @@ const playerSlice = createSlice({
   initialState,
   reducers: {
     setCatalog(state, action: PayloadAction<TrackDTO[]>) {
-      state.catalog = action.payload;
+      const merged = [...action.payload];
+      for (const existing of state.catalog) {
+        if (!merged.some((t) => t.id === existing.id)) {
+          merged.push(existing);
+        }
+      }
+      state.catalog = merged;
       state.catalogLoading = false;
       state.catalogError = null;
-      if (state.queue.length === 0 && action.payload.length > 0) {
-        state.queue = action.payload.map((t) => t.id);
+      if (state.queue.length === 0 && merged.length > 0) {
+        state.queue = merged.map((t) => t.id);
       }
     },
     setCatalogLoading(state, action: PayloadAction<boolean>) {
@@ -159,6 +165,49 @@ const playerSlice = createSlice({
     setCatalogError(state, action: PayloadAction<string | null>) {
       state.catalogError = action.payload;
       state.catalogLoading = false;
+    },
+    hydratePlaybackSnapshot(
+      state,
+      action: PayloadAction<{
+        currentTrack: TrackDTO;
+        queueTracks: TrackDTO[];
+        currentTimeSec: number;
+        durationSec: number;
+        shuffle: boolean;
+        repeatMode: RepeatMode;
+        activeView: GorsView;
+      }>
+    ) {
+      // Do not overwrite if user has already started playing a track in this session
+      if (state.currentTrackId !== null) return;
+      const incomingTracks = [action.payload.currentTrack, ...action.payload.queueTracks];
+      for (const tr of incomingTracks) {
+        if (!state.catalog.some((c) => c.id === tr.id)) {
+          state.catalog.push(tr);
+        }
+      }
+      const nextQueue = action.payload.queueTracks.map((t) => t.id);
+      if (!nextQueue.includes(action.payload.currentTrack.id)) {
+        nextQueue.unshift(action.payload.currentTrack.id);
+      }
+      state.queue = nextQueue;
+      state.currentTrackId = action.payload.currentTrack.id;
+      state.currentTimeSec = action.payload.currentTimeSec;
+      state.durationSec =
+        action.payload.durationSec || action.payload.currentTrack.durationSec;
+      state.shuffle = action.payload.shuffle;
+      state.repeatMode = action.payload.repeatMode;
+      state.isPlaying = false;
+      state.isBuffering = false;
+      if (
+        action.payload.activeView !== 'artist' &&
+        action.payload.activeView !== 'album' &&
+        action.payload.activeView !== 'search'
+      ) {
+        state.activeView = action.payload.activeView;
+      } else if (action.payload.activeView === 'search') {
+        state.activeView = 'discover';
+      }
     },
     upsertExternalTrack(state, action: PayloadAction<TrackDTO>) {
       const idx = state.catalog.findIndex((t) => t.id === action.payload.id);
@@ -348,6 +397,7 @@ export const {
   setCatalog,
   setCatalogLoading,
   setCatalogError,
+  hydratePlaybackSnapshot,
   upsertExternalTrack,
   setCurrentTrack,
   setQueue,

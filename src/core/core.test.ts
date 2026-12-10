@@ -44,6 +44,27 @@ import {
   normalizeTrackForLrclib,
   parseLrcContent,
 } from './lrclib';
+import {
+  isValidYouTubeVideoId,
+  parseHttpRangeHeader,
+  selectBestYouTubeAudioFormat,
+} from './youtubeAudioStream';
+import {
+  buildPlaybackSnapshot,
+  deserializePlaybackSnapshot,
+  serializePlaybackSnapshot,
+} from './playbackPersistence';
+import {
+  computeWordTokenProgress,
+  groupWordTokensForDisplay,
+  parseTtmlTimestampSec,
+  parseWordSyncedTtml,
+  parseYouLyPlusResponse,
+} from './wordLyrics';
+import {
+  extractDominantColorsFromRgba,
+  getContrastForegroundHex,
+} from './coverPalette';
 
 const sampleCatalog: TrackMatchCandidate[] = [
   {
@@ -356,4 +377,158 @@ test('World Song Map covers all continents with clickable country nodes', () => 
   }
   assert.equal(findContinent('asia')?.name, 'Asia');
   assert.equal(findCountry('jp')?.name, 'Japan');
+});
+
+test('YouTube HTML5 audio selector prioritizes cross-browser audio/mp4 and parses HTTP byte ranges', () => {
+  assert.equal(isValidYouTubeVideoId('dQw4w9WgXcQ'), true);
+  assert.equal(isValidYouTubeVideoId('../bad'), false);
+
+  const formats = [
+    { itag: 251, url: 'https://cdn.example/251', mimeType: 'audio/webm; codecs="opus"', bitrate: 160000, contentLength: '3500000' },
+    { itag: 139, url: 'https://cdn.example/139', mimeType: 'audio/mp4; codecs="mp4a.40.5"', bitrate: 48000, contentLength: '1300000' },
+    { itag: 140, url: 'https://cdn.example/140', mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128000, contentLength: '3400000' },
+  ];
+
+  const best = selectBestYouTubeAudioFormat(formats, 'bestaudio');
+  assert.equal(best?.itag, 140);
+  assert.equal(best?.mimeType, 'audio/mp4');
+
+  const datasaver = selectBestYouTubeAudioFormat(formats, 'datasaver');
+  assert.equal(datasaver?.itag, 139);
+
+  const range = parseHttpRangeHeader('bytes=0-1023', 3400000);
+  assert.deepEqual(range, { start: 0, end: 1023, headerValue: 'bytes=0-1023' });
+  assert.equal(parseHttpRangeHeader('bytes=9999999-', 3400000), null);
+});
+
+test('Playback snapshot persistence round-trips active song, queue, timestamp, and rejects expired/invalid payloads', () => {
+  const trackA = youtubeItemToTrackDTO({
+    videoId: 'dQw4w9WgXcQ',
+    title: 'Never Gonna Give You Up',
+    artistName: 'Rick Astley',
+    channelTitle: 'Rick Astley',
+    thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    durationSec: 213,
+  });
+  const trackB = youtubeItemToTrackDTO({
+    videoId: 'kJQP7kiw5Fk',
+    title: 'Despacito',
+    artistName: 'Luis Fonsi',
+    channelTitle: 'Luis Fonsi',
+    thumbnailUrl: 'https://i.ytimg.com/vi/kJQP7kiw5Fk/hqdefault.jpg',
+    durationSec: 282,
+  });
+
+  const snap = buildPlaybackSnapshot({
+    currentTrack: trackA,
+    catalog: [trackA, trackB],
+    queue: [trackA.id, trackB.id],
+    currentTimeSec: 84.5,
+    durationSec: 213,
+    shuffle: true,
+    repeatMode: 'one',
+    activeView: 'lyrics',
+    nowMs: 1_000_000,
+  });
+  assert.ok(snap);
+  const raw = serializePlaybackSnapshot(snap);
+  const restored = deserializePlaybackSnapshot(raw, 1_005_000);
+  assert.ok(restored);
+  assert.equal(restored.currentTrack.youtubeVideoId, 'dQw4w9WgXcQ');
+  assert.equal(restored.queueTracks.length, 2);
+  assert.equal(restored.currentTimeSec, 84.5);
+  assert.equal(restored.shuffle, true);
+  assert.equal(restored.repeatMode, 'one');
+  assert.equal(restored.activeView, 'lyrics');
+
+  // Expired (> 7 days) returns null
+  const expired = deserializePlaybackSnapshot(raw, 1_000_000 + 8 * 24 * 60 * 60 * 1000);
+  assert.equal(expired, null);
+
+  // Corrupted JSON returns null
+  assert.equal(deserializePlaybackSnapshot('{bad json'), null);
+});
+
+test('Word-synced TTML parser handles BetterLyrics/Unison timestamps, syllables, and instrumental gaps', () => {
+  assert.equal(parseTtmlTimestampSec('27.395'), 27.395);
+  assert.equal(parseTtmlTimestampSec('0:27.440'), 27.44);
+  assert.equal(parseTtmlTimestampSec('1:02:03.400'), 3723.4);
+
+  const sampleTtml = `
+    <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+      <body>
+        <div>
+          <p begin="30.189" end="32.529">
+            <span begin="30.189" end="30.396">long</span> <span begin="31.839" end="31.996">e</span><span begin="31.996" end="32.529">nough</span>
+          </p>
+          <p begin="42.000" end="44.500">
+            <span begin="42.000" end="43.000">Wake</span> <span begin="43.100" end="44.500">up</span>
+          </p>
+        </div>
+      </body>
+    </tt>
+  `;
+
+  const parsed = parseWordSyncedTtml(sampleTtml);
+  assert.equal(parsed.synced, true);
+  assert.equal(parsed.wordSynced, true);
+  assert.equal(parsed.lines.length, 3); // line 1 + auto instrumental cue (>6s gap) + line 2
+  assert.equal(parsed.lines[0].text, 'long enough');
+  assert.equal(parsed.lines[0].words?.length, 3);
+  assert.equal(parsed.lines[0].words?.[1].spaceAfter, false);
+
+  const groups = groupWordTokensForDisplay(parsed.lines[0].words!);
+  assert.equal(groups.length, 2); // ["long"], ["e", "nough"]
+  assert.equal(groups[1].tokens.length, 2);
+
+  assert.equal(parsed.lines[1].isInstrumental, true);
+  assert.equal(parsed.lines[2].text, 'Wake up');
+
+  const tokenMid = computeWordTokenProgress(parsed.lines[0].words![2], 32.25);
+  assert.equal(tokenMid.status, 'active');
+  assert.ok(tokenMid.progress > 0.3 && tokenMid.progress < 0.7);
+});
+
+test('YouLy+ JSON parser converts millisecond syllabus arrays into word-synced lines', () => {
+  const payload = {
+    type: 'Word',
+    lyrics: [
+      {
+        time: 27395,
+        duration: 1565,
+        text: 'I been tryna call',
+        syllabus: [
+          { time: 27395, duration: 154, text: 'I ' },
+          { time: 27549, duration: 191, text: 'been ' },
+          { time: 27740, duration: 337, text: 'tryna ' },
+          { time: 28077, duration: 883, text: 'call' },
+        ],
+      },
+    ],
+  };
+
+  const parsed = parseYouLyPlusResponse(payload);
+  assert.equal(parsed.synced, true);
+  assert.equal(parsed.wordSynced, true);
+  assert.equal(parsed.lines.length, 1);
+  assert.equal(parsed.lines[0].words?.length, 4);
+  assert.equal(parsed.lines[0].words?.[0].startSec, 27.395);
+  assert.equal(parsed.lines[0].words?.[0].spaceAfter, true);
+});
+
+test('Cover palette extractor selects vibrant non-brown artwork hue with WCAG contrast foreground', () => {
+  // Bright ocean blue cover art pixels
+  const bluePixels = [
+    40, 140, 245, 255,
+    45, 148, 250, 255,
+    38, 132, 240, 255,
+    18, 45, 95, 255,
+  ];
+  const palette = extractDominantColorsFromRgba(bluePixels);
+  assert.notEqual(palette.dominantColor.toUpperCase(), '#D99B52');
+  assert.notEqual(palette.dominantColor.toUpperCase(), '#E5A95E');
+  assert.match(palette.dominantColor, /^#[0-9a-f]{6}$/i);
+
+  assert.equal(getContrastForegroundHex('#FFFFFF'), '#080A0F');
+  assert.equal(getContrastForegroundHex('#1A2B5E'), '#FFFFFF');
 });

@@ -1,7 +1,13 @@
+import type { LyricWordTiming } from './audioMath';
+
+export type { LyricWordTiming };
+
 export interface ParsedLyricLine {
   timeSec: number;
+  endSec?: number;
   text: string;
   isInstrumental?: boolean;
+  words?: LyricWordTiming[];
   translations?: Record<string, string>;
 }
 

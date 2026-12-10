@@ -639,7 +639,7 @@ export function sqliteUpsertYouTubeTrack(params: {
     artistRow.id,
     new Date().getFullYear(),
     params.thumbnailUrl,
-    '#D99B52',
+    '#7C9CF5',
     '#1B2029',
     'YouTube Music',
     'YouTube Data API',

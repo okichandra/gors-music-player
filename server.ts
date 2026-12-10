@@ -65,7 +65,16 @@ import {
   fetchYouTubeDiscoverTracks,
   searchYouTubeDataApi,
 } from './src/server/youtubeDataApi.ts';
+import {
+  fetchYouTubeAudioRange,
+  resolveYouTubeAudioStream,
+} from './src/server/youtubeAudioProxy.ts';
+import {
+  isValidYouTubeVideoId,
+  type YouTubeAudioQuality,
+} from './src/core/youtubeAudioStream.ts';
 import { fetchLyricsFromLrclib } from './src/server/lrclibClient.ts';
+import { fetchPriorityWordSyncedLyrics } from './src/server/wordLyricsClient.ts';
 import {
   extractAuthToken,
   optionalAuth,
@@ -575,22 +584,25 @@ app.get('/api/tracks/:id/lyrics', async (req, res) => {
 
     const track = await getTrackById(trackId);
     if (track) {
-      const lrclib = await fetchLyricsFromLrclib({
+      const synced = await fetchPriorityWordSyncedLyrics({
         title: track.title,
         artist: track.artist.name,
         album: track.album.title,
         durationSec: track.durationSec,
+        videoId: track.youtubeVideoId,
       });
       return res.json({
         trackId,
         language: 'en',
-        synced: lrclib.synced,
-        source: 'lrclib',
-        lines: lrclib.lines,
+        synced: synced.synced,
+        wordSynced: synced.wordSynced,
+        source: synced.source,
+        sourceLabel: synced.sourceLabel,
+        lines: synced.lines,
       });
     }
 
-    return res.json({ trackId, language: 'en', synced: false, lines: [] });
+    return res.json({ trackId, language: 'en', synced: false, wordSynced: false, lines: [] });
   } catch (error: unknown) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to load lyrics',
@@ -598,7 +610,84 @@ app.get('/api/tracks/:id/lyrics', async (req, res) => {
   }
 });
 
-// Live LRCLIB synced lyrics endpoint for any played track (YouTube or catalog)
+// Priority Word-Synced Lyrics endpoint (BetterLyrics -> YouLy+ -> Unison -> LRCLIB)
+app.get('/api/lyrics/synced', async (req, res) => {
+  const limit = searchLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Lyrics rate limit exceeded' });
+  }
+
+  const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+  const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+  const album = typeof req.query.album === 'string' ? req.query.album.trim() : undefined;
+  const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : undefined;
+  const durationSec = Number(req.query.duration || 0) || undefined;
+
+  if (!title) {
+    return res.status(400).json({ error: 'title is required' });
+  }
+
+  try {
+    const result = await fetchPriorityWordSyncedLyrics({
+      title,
+      artist,
+      album,
+      durationSec,
+      videoId,
+    });
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.json(result);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Lyrics lookup failed',
+    });
+  }
+});
+
+// Safe allowlisted album-art image proxy for CORS-free client canvas dominant color extraction
+const ALLOWED_COVER_HOSTS = new Set([
+  'i.ytimg.com',
+  'i1.ytimg.com',
+  'i2.ytimg.com',
+  'i3.ytimg.com',
+  'i4.ytimg.com',
+  'yt3.ggpht.com',
+  'lh3.googleusercontent.com',
+  'is1-ssl.mzstatic.com',
+  'i.scdn.co',
+]);
+
+app.get('/api/cover-image', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl) {
+    return res.status(400).end();
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || !ALLOWED_COVER_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return res.status(403).end();
+    }
+    const upstream = await fetch(parsed.toString(), {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!upstream.ok) {
+      return res.status(upstream.status).end();
+    }
+    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+    if (!contentType.startsWith('image/')) {
+      return res.status(415).end();
+    }
+    const arrayBuf = await upstream.arrayBuffer();
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(Buffer.from(arrayBuf));
+  } catch {
+    res.status(502).end();
+  }
+});
+
+// Live LRCLIB synced lyrics endpoint (kept for direct compatibility)
 app.get('/api/lyrics/lrclib', async (req, res) => {
   const limit = searchLimiter.consume(getClientKey(req));
   if (!limit.allowed) {
@@ -1133,6 +1222,89 @@ app.get('/api/youtube/search', async (req, res) => {
   }
 });
 
+// Preflight check returning HTTP 200 so client switches cleanly between HTML5 <audio> and embed fallback without 404 errors
+app.get('/api/youtube/stream-info/:videoId', async (req, res) => {
+  const videoId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
+  if (!isValidYouTubeVideoId(videoId)) {
+    return res.json({ available: false, fallback: 'iframe', reason: 'Invalid video ID' });
+  }
+  const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : 'bestaudio';
+  const quality: YouTubeAudioQuality =
+    rawQuality === 'balanced' || rawQuality === 'datasaver' ? rawQuality : 'bestaudio';
+
+  try {
+    const resolved = await resolveYouTubeAudioStream(videoId, quality);
+    if (!resolved) {
+      return res.json({
+        available: false,
+        fallback: 'iframe',
+        reason: 'Direct audio stream unavailable from this server IP',
+      });
+    }
+    return res.json({
+      available: true,
+      streamUrl: `/api/youtube/stream/${encodeURIComponent(videoId)}?quality=${encodeURIComponent(quality)}`,
+      mimeType: resolved.mimeType,
+    });
+  } catch {
+    return res.json({ available: false, fallback: 'iframe' });
+  }
+});
+
+// Direct HTML5 <audio> Stream Proxy for YouTube tracks (supports HTTP 206 Range seeking & mobile background playback)
+async function handleYouTubeAudioStream(req: express.Request, res: express.Response) {
+  const videoId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
+  if (!isValidYouTubeVideoId(videoId)) {
+    return res.status(400).json({ error: 'Invalid YouTube video ID' });
+  }
+
+  const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : 'bestaudio';
+  const quality: YouTubeAudioQuality =
+    rawQuality === 'balanced' || rawQuality === 'datasaver' ? rawQuality : 'bestaudio';
+
+  const result = await fetchYouTubeAudioRange({
+    videoId,
+    quality,
+    rangeHeader: typeof req.headers.range === 'string' ? req.headers.range : undefined,
+    method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+  });
+
+  if (result.error || (result.status !== 200 && result.status !== 206)) {
+    return res.status(result.status || 502).json({
+      error: result.error || 'Unable to stream YouTube audio',
+    });
+  }
+
+  for (const [k, v] of Object.entries(result.headers)) {
+    res.setHeader(k, v);
+  }
+  res.status(result.status);
+
+  if (req.method === 'HEAD' || !result.bodyStream) {
+    return res.end();
+  }
+
+  result.bodyStream.on('error', () => {
+    if (!res.headersSent) {
+      res.status(502).end();
+    } else {
+      res.destroy();
+    }
+  });
+  req.on('close', () => {
+    result.bodyStream?.destroy();
+  });
+  result.bodyStream.pipe(res);
+}
+
+app.head('/api/youtube/stream/:videoId', (req, res) => {
+  void handleYouTubeAudioStream(req, res);
+});
+
+app.get('/api/youtube/stream/:videoId', (req, res) => {
+  void handleYouTubeAudioStream(req, res);
+});
+
 // Python Unofficial API Capabilities & Live Search (spotapi + ytmusicapi)
 app.get('/api/providers/capabilities', async (_req, res) => {
   const capabilities = await getPythonProviderCapabilities();
@@ -1407,7 +1579,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        allowedHosts: ['.run.app', 'localhost', '127.0.0.1'],
+        allowedHosts: true,
         ws: { server: httpServer },
       },
       appType: 'spa',

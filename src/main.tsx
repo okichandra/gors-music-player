@@ -5,8 +5,13 @@ import App from './App.tsx';
 import { store } from './store/store.ts';
 import './index.css';
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({ immediate: true });
+if (
+  typeof window !== 'undefined' &&
+  import.meta.env.PROD &&
+  window.isSecureContext &&
+  'serviceWorker' in navigator
+) {
+  registerSW({ immediate: false });
 }
 
 createRoot(document.getElementById('root')!).render(

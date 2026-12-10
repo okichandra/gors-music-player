@@ -1,7 +1,7 @@
 export interface YouTubePlayerControls {
   loadAndPlay: (
     videoId: string,
-    opts?: { volume?: number; muted?: boolean; speed?: number }
+    opts?: { volume?: number; muted?: boolean; speed?: number; startSeconds?: number }
   ) => void;
   play: () => void;
   pause: () => void;
@@ -13,9 +13,10 @@ export interface YouTubePlayerControls {
 
 class YouTubeAudioBridge {
   private controls: YouTubePlayerControls | null = null;
+  private sessionActive = false;
   private pendingLoad: {
     videoId: string;
-    opts?: { volume?: number; muted?: boolean; speed?: number };
+    opts?: { volume?: number; muted?: boolean; speed?: number; startSeconds?: number };
   } | null = null;
 
   public register(controls: YouTubePlayerControls) {
@@ -23,18 +24,31 @@ class YouTubeAudioBridge {
     if (this.pendingLoad) {
       const next = this.pendingLoad;
       this.pendingLoad = null;
+      this.sessionActive = true;
       controls.loadAndPlay(next.videoId, next.opts);
     }
   }
 
   public unregister() {
     this.controls = null;
+    this.sessionActive = false;
+  }
+
+  public isSessionActive(): boolean {
+    return this.sessionActive;
+  }
+
+  public deactivate() {
+    this.sessionActive = false;
+    this.pendingLoad = null;
+    this.controls?.pause();
   }
 
   public loadAndPlay(
     videoId: string,
-    opts?: { volume?: number; muted?: boolean; speed?: number }
+    opts?: { volume?: number; muted?: boolean; speed?: number; startSeconds?: number }
   ) {
+    this.sessionActive = true;
     if (this.controls) {
       this.pendingLoad = null;
       this.controls.loadAndPlay(videoId, opts);
@@ -44,6 +58,7 @@ class YouTubeAudioBridge {
   }
 
   public play() {
+    this.sessionActive = true;
     this.controls?.play();
   }
 

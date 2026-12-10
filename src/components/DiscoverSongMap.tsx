@@ -314,14 +314,14 @@ export const DiscoverSongMap: React.FC<DiscoverSongMapProps> = ({
                     cx={country.x}
                     cy={country.y}
                     r={12}
-                    fill="rgba(229, 169, 94, 0.25)"
+                    fill="rgba(255, 255, 255, 0.2)"
                   />
                 )}
                 <circle
                   cx={country.x}
                   cy={country.y}
                   r={r}
-                  fill={isCountryActive ? '#FFFFFF' : 'var(--gors-accent, #E5A95E)'}
+                  fill={isCountryActive ? '#FFFFFF' : 'var(--gors-accent, #7C9CF5)'}
                   stroke="#080A0F"
                   strokeWidth="1.4"
                 />

@@ -1,6 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { gorsFetch, setLocalAuthToken } from './lib/apiClient';
+import { getContrastForegroundHex } from './core/coverPalette';
+import { useCoverPalette } from './hooks/useCoverPalette';
 import { usePlaybackController } from './hooks/usePlaybackController';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
@@ -49,11 +51,11 @@ const SettingsView = lazy(() =>
 
 function blendAccentHex(hex: string, intensity: number): string {
   const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#E5A95E';
+  if (clean.length !== 6) return '#7C9CF5';
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
-  const neutral = 185;
+  const neutral = 195;
   const nr = Math.round(neutral + (r - neutral) * intensity);
   const ng = Math.round(neutral + (g - neutral) * intensity);
   const nb = Math.round(neutral + (b - neutral) * intensity);
@@ -256,23 +258,33 @@ export default function App() {
     streamMode,
   ]);
 
+  // Scroll cleanly to top on view navigation
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeView]);
+
+  const coverPalette = useCoverPalette(currentTrack?.album.coverUrl);
+  const resolvedPrimaryColor =
+    currentTrack?.album.dominantColor && currentTrack.album.dominantColor !== '#7C9CF5'
+      ? currentTrack.album.dominantColor
+      : coverPalette.dominantColor;
+  const resolvedSecondaryColor =
+    currentTrack?.album.secondaryColor && currentTrack.album.secondaryColor !== '#1B2029'
+      ? currentTrack.album.secondaryColor
+      : coverPalette.secondaryColor;
+
   // Album-art powered dynamic accent color
   useEffect(() => {
     const root = document.documentElement;
-    if (dynamicColorEnabled && currentTrack?.album.dominantColor) {
-      const accent = blendAccentHex(
-        currentTrack.album.dominantColor,
-        dynamicColorIntensity
-      );
+    if (dynamicColorEnabled && resolvedPrimaryColor) {
+      const accent = blendAccentHex(resolvedPrimaryColor, dynamicColorIntensity);
       root.style.setProperty('--gors-accent', accent);
+      root.style.setProperty('--gors-accent-fg', getContrastForegroundHex(accent));
     } else {
-      root.style.setProperty('--gors-accent', '#E5A95E');
+      root.style.setProperty('--gors-accent', '#F5F7FA');
+      root.style.setProperty('--gors-accent-fg', '#080A0F');
     }
-  }, [
-    currentTrack?.album.dominantColor,
-    dynamicColorEnabled,
-    dynamicColorIntensity,
-  ]);
+  }, [resolvedPrimaryColor, dynamicColorEnabled, dynamicColorIntensity]);
 
   // Lazy-load Lenis smooth scrolling only when explicitly enabled in Settings
   useEffect(() => {
@@ -343,19 +355,43 @@ export default function App() {
       ? 0.1
       : 0.16;
 
-  const ambientPrimary = currentTrack?.album.dominantColor || '#4C6EF5';
-  const ambientSecondary = currentTrack?.album.secondaryColor || '#1C2E4A';
+  const ambientPrimary = resolvedPrimaryColor || '#4C6EF5';
+  const ambientSecondary = resolvedSecondaryColor || '#1C2E4A';
+  const showFullCoverBackdrop =
+    (activeView === 'player' || activeView === 'lyrics') &&
+    Boolean(currentTrack?.album.coverUrl);
 
   return (
-    <div className="relative min-h-screen text-[#F5F7FA] pb-40 md:pb-28">
-      {/* Lightweight Static CSS Gradient Backdrop (zero continuous blur repaints) */}
-      <div
-        aria-hidden="true"
-        className="fixed inset-0 -z-10 pointer-events-none bg-[#080A0F] transition-[background-image] duration-700"
-        style={{
-          backgroundImage: `radial-gradient(65% 55% at 12% 0%, ${ambientPrimary}2b 0%, transparent 70%), radial-gradient(55% 50% at 88% 18%, ${ambientSecondary}2e 0%, transparent 72%)`,
-        }}
-      />
+    <div className="relative isolate min-h-screen text-[#F5F7FA] pb-40 md:pb-28">
+      {/* Dynamic Cover Backdrop for Player & Lyrics Views; Ambient Gradient Elsewhere */}
+      {showFullCoverBackdrop && currentTrack?.album.coverUrl ? (
+        <div
+          aria-hidden="true"
+          data-testid="full-blurred-cover-backdrop"
+          className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#080A0F]"
+        >
+          <img
+            src={currentTrack.album.coverUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover scale-[1.45] blur-[58px] saturate-[1.85] brightness-[0.78] opacity-90 transition-all duration-700"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 30% 28%, ${ambientPrimary}44 0%, transparent 62%), radial-gradient(circle at 75% 70%, ${ambientSecondary}55 0%, transparent 65%), linear-gradient(180deg, rgba(8,10,15,0.22) 0%, rgba(8,10,15,0.40) 52%, rgba(8,10,15,0.74) 100%)`,
+            }}
+          />
+        </div>
+      ) : (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-0 pointer-events-none bg-[#080A0F] transition-[background-image] duration-700"
+          style={{
+            backgroundImage: `radial-gradient(65% 55% at 12% 0%, ${ambientPrimary}36 0%, transparent 70%), radial-gradient(55% 50% at 88% 18%, ${ambientSecondary}3a 0%, transparent 72%)`,
+          }}
+        />
+      )}
 
       <TopBar
         userEmail={userEmail}
@@ -368,7 +404,7 @@ export default function App() {
       />
 
       {authError && (
-        <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-8">
+        <div className="relative z-10 mx-auto max-w-7xl px-4 pt-4 sm:px-8">
           <div className="flex items-center justify-between rounded-full border border-amber-400/30 bg-white/10 px-4 py-2 text-xs text-amber-100">
             <span>{authError}</span>
             <button
@@ -382,7 +418,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="mx-auto flex max-w-[1440px] gap-6 px-3 pt-4 sm:px-6 lg:px-8 min-h-[calc(100vh-140px)]">
+      <div className="relative z-10 mx-auto flex max-w-[1440px] gap-6 px-3 pt-4 sm:px-6 lg:px-8 min-h-[calc(100vh-140px)]">
         <Sidebar
           playlists={playlists}
           selectedPlaylistId={selectedPlaylistId}
@@ -435,6 +471,8 @@ export default function App() {
                 {activeView === 'player' && (
                   <StandalonePlayerView
                     currentTrack={currentTrack}
+                    playlists={playlists}
+                    onRefreshPlaylists={() => void loadPlaylists()}
                     onPlayTrack={(id) => void playTrackById(id)}
                     onTogglePlay={() => void togglePlayPause()}
                     onPrev={() => void playPrev()}

@@ -2,9 +2,15 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useStore } from 'react-redux';
 import { gorsAudio } from '../audio/gorsAudioEngine';
 import { ytAudioBridge } from '../audio/ytAudioBridge';
+import {
+  buildPlaybackSnapshot,
+  loadPlaybackSnapshot,
+  savePlaybackSnapshot,
+} from '../core/playbackPersistence';
 import { gorsFetch } from '../lib/apiClient';
 import {
   addOfflineTrackId,
+  hydratePlaybackSnapshot,
   removeOfflineTrackId,
   setCurrentTrack,
   setIsBuffering,
@@ -29,6 +35,11 @@ export function usePlaybackController() {
   // Subscribe only to low-frequency fields so currentTimeSec ticks do NOT re-render App
   const catalog = useAppSelector((s) => s.player.catalog);
   const currentTrackId = useAppSelector((s) => s.player.currentTrackId);
+  const isPlaying = useAppSelector((s) => s.player.isPlaying);
+  const queue = useAppSelector((s) => s.player.queue);
+  const shuffle = useAppSelector((s) => s.player.shuffle);
+  const repeatMode = useAppSelector((s) => s.player.repeatMode);
+  const activeView = useAppSelector((s) => s.player.activeView);
   const volume = useAppSelector((s) => s.player.volume);
   const muted = useAppSelector((s) => s.player.muted);
   const speed = useAppSelector((s) => s.player.speed);
@@ -41,6 +52,7 @@ export function usePlaybackController() {
   const youtubeStreamingEnabled = useAppSelector(
     (s) => s.customization.youtubeStreamingEnabled
   );
+  const hideVideoPlayer = useAppSelector((s) => s.customization.hideVideoPlayer);
 
   // Synchronous lookup map avoids stale-closure misses when playing newly searched YouTube tracks
   const trackLookupRef = useRef<Map<number, TrackDTO>>(new Map());
@@ -51,6 +63,12 @@ export function usePlaybackController() {
   }, [catalog]);
 
   const loggedTrackPlayRef = useRef<number | null>(null);
+  const fallbackToIframeTracksRef = useRef<Set<number>>(new Set());
+  const streamInfoCacheRef = useRef<Map<string, { available: boolean; streamUrl?: string }>>(
+    new Map()
+  );
+  const snapshotRestoredRef = useRef(false);
+  const lastSnapshotPersistMsRef = useRef(0);
 
   const currentTrack: TrackDTO | null = useMemo(() => {
     if (currentTrackId === null) return null;
@@ -61,59 +79,158 @@ export function usePlaybackController() {
     );
   }, [currentTrackId, catalog]);
 
+  const persistCurrentSnapshot = useCallback(
+    (force: boolean = false) => {
+      const now = Date.now();
+      if (!force && now - lastSnapshotPersistMsRef.current < 2000) return;
+
+      const s = store.getState().player;
+      const track =
+        s.currentTrackId !== null
+          ? trackLookupRef.current.get(s.currentTrackId) ??
+            s.catalog.find((t) => t.id === s.currentTrackId) ??
+            null
+          : null;
+
+      const snapshot = buildPlaybackSnapshot({
+        currentTrack: track,
+        catalog: s.catalog,
+        queue: s.queue,
+        currentTimeSec: s.currentTimeSec,
+        durationSec: s.durationSec,
+        shuffle: s.shuffle,
+        repeatMode: s.repeatMode,
+        activeView: s.activeView,
+        nowMs: now,
+      });
+      if (snapshot) {
+        lastSnapshotPersistMsRef.current = now;
+        savePlaybackSnapshot(snapshot);
+      }
+    },
+    [store]
+  );
+
+  // Restore last played song, queue, and timestamp immediately on mount
+  useEffect(() => {
+    if (snapshotRestoredRef.current) return;
+    snapshotRestoredRef.current = true;
+    const saved = loadPlaybackSnapshot();
+    if (!saved) return;
+
+    trackLookupRef.current.set(saved.currentTrack.id, saved.currentTrack);
+    for (const t of saved.queueTracks) {
+      trackLookupRef.current.set(t.id, t);
+    }
+    dispatch(hydratePlaybackSnapshot(saved));
+    gorsAudio.updateMediaSession(saved.currentTrack, {
+      isPlaying: false,
+      currentTimeSec: saved.currentTimeSec,
+      durationSec: saved.durationSec,
+      playbackRate: store.getState().player.speed,
+    });
+  }, [dispatch, store]);
+
+  // Persist snapshot immediately on meaningful state transitions & when backgrounded/hidden
+  useEffect(() => {
+    persistCurrentSnapshot(true);
+  }, [currentTrackId, isPlaying, queue.length, shuffle, repeatMode, activeView, persistCurrentSnapshot]);
+
+  useEffect(() => {
+    const flushSnapshot = () => persistCurrentSnapshot(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        persistCurrentSnapshot(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushSnapshot);
+    window.addEventListener('beforeunload', flushSnapshot);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushSnapshot);
+      window.removeEventListener('beforeunload', flushSnapshot);
+    };
+  }, [persistCurrentSnapshot]);
+
+  const shouldUseIframeForTrack = useCallback(
+    (track: TrackDTO | null | undefined): boolean => {
+      const custom = store.getState().customization;
+      if (!hasYouTubeStream(track, custom.youtubeStreamingEnabled)) return false;
+      // Use YouTube iframe only when user wants visible video player OR direct <audio> failed for this track
+      return !custom.hideVideoPlayer || fallbackToIframeTracksRef.current.has(track!.id);
+    },
+    [store]
+  );
+
   const getNextTrackId = useCallback(
     (direction: 1 | -1): number | null => {
-      const { queue, currentTrackId: curId, shuffle, repeatMode } = store.getState().player;
-      if (!queue.length) return null;
-      if (repeatMode === 'one' && direction === 1) return curId;
+      const { queue: q, currentTrackId: curId, shuffle: isShuffled, repeatMode: rep } =
+        store.getState().player;
+      if (!q.length) return null;
+      if (rep === 'one' && direction === 1) return curId;
 
-      if (shuffle && queue.length > 1) {
-        const candidates = queue.filter((id) => id !== curId);
-        return candidates[Math.floor(Math.random() * candidates.length)] ?? queue[0];
+      if (isShuffled && q.length > 1) {
+        const candidates = q.filter((id) => id !== curId);
+        return candidates[Math.floor(Math.random() * candidates.length)] ?? q[0];
       }
 
-      const idx = curId ? queue.indexOf(curId) : -1;
-      if (idx === -1) return queue[0];
+      const idx = curId ? q.indexOf(curId) : -1;
+      if (idx === -1) return q[0];
       const nextIdx = idx + direction;
-      if (nextIdx >= queue.length) {
-        return repeatMode === 'all' ? queue[0] : null;
+      if (nextIdx >= q.length) {
+        return rep === 'all' ? q[0] : null;
       }
       if (nextIdx < 0) {
-        return repeatMode === 'all' ? queue[queue.length - 1] : queue[0];
+        return rep === 'all' ? q[q.length - 1] : q[0];
       }
-      return queue[nextIdx];
+      return q[nextIdx];
     },
     [store]
   );
 
   const playTrack = useCallback(
-    async (track: TrackDTO) => {
+    async (track: TrackDTO, options?: { startTimeSec?: number }) => {
       const state = store.getState().player;
       const custom = store.getState().customization;
+      const startTimeSec = options?.startTimeSec ?? 0;
 
       // Register synchronously so subsequent play/seek calls see the active track
       trackLookupRef.current.set(track.id, track);
       dispatch(upsertExternalTrack(track));
       dispatch(setCurrentTrack({ trackId: track.id, autoPlay: true }));
+      if (startTimeSec > 0) {
+        dispatch(setPlaybackProgress({ currentTimeSec: startTimeSec }));
+      }
       dispatch(setIsBuffering(true));
       loggedTrackPlayRef.current = null;
 
-      if (hasYouTubeStream(track, custom.youtubeStreamingEnabled)) {
-        // Trigger YouTube IFrame load/play synchronously before any await so mobile user gesture stays active
+      // Always keep OS Media Session metadata synced for every track
+      gorsAudio.updateMediaSession(track, {
+        isPlaying: true,
+        currentTimeSec: startTimeSec,
+        durationSec: track.durationSec,
+        playbackRate: state.speed,
+      });
+
+      const isYouTube = hasYouTubeStream(track, custom.youtubeStreamingEnabled);
+      const useIframeFallback = isYouTube && shouldUseIframeForTrack(track);
+
+      if (useIframeFallback) {
+        void gorsAudio.pause();
         ytAudioBridge.loadAndPlay(track.youtubeVideoId!, {
           volume: state.volume,
           muted: state.muted,
           speed: state.speed,
+          startSeconds: startTimeSec,
         });
-
-        void gorsAudio.pause();
 
         dispatch(
           setResolutionMeta({
             provider: 'youtube_data_api',
             notice: custom.hideVideoPlayer
-              ? 'Streaming audio via YouTube Data API (video hidden)'
-              : 'Streaming via YouTube Data API',
+              ? 'Streaming via YouTube player fallback'
+              : 'Streaming video via YouTube Data API',
           })
         );
 
@@ -129,11 +246,129 @@ export function usePlaybackController() {
           }),
         }).catch(() => {});
 
+        persistCurrentSnapshot(true);
         return;
       }
 
-      // Non-YouTube local uploaded track or offline cached audio
-      ytAudioBridge.pause();
+      // Stop any prior iframe fallback cleanly before playing via real HTML5 <audio>
+      ytAudioBridge.deactivate();
+
+      if (isYouTube && track.youtubeVideoId) {
+        const quality = custom.youtubeAudioQuality || 'bestaudio';
+        const infoCacheKey = `${track.youtubeVideoId}:${quality}`;
+        let streamInfo = streamInfoCacheRef.current.get(infoCacheKey);
+
+        if (!streamInfo) {
+          try {
+            streamInfo = await gorsFetch<{ available: boolean; streamUrl?: string }>(
+              `/api/youtube/stream-info/${encodeURIComponent(
+                track.youtubeVideoId
+              )}?quality=${encodeURIComponent(quality)}`
+            );
+            streamInfoCacheRef.current.set(infoCacheKey, streamInfo);
+          } catch {
+            streamInfo = { available: false };
+          }
+        }
+
+        const latestState = store.getState().player;
+        if (latestState.currentTrackId !== track.id) {
+          return;
+        }
+
+        if (!streamInfo.available || !streamInfo.streamUrl) {
+          fallbackToIframeTracksRef.current.add(track.id);
+          ytAudioBridge.loadAndPlay(track.youtubeVideoId, {
+            volume: latestState.volume,
+            muted: latestState.muted,
+            speed: latestState.speed,
+            startSeconds: startTimeSec,
+          });
+          dispatch(
+            setResolutionMeta({
+              provider: 'youtube_data_api',
+              notice: 'Streaming via YouTube player fallback',
+            })
+          );
+          void gorsFetch('/api/youtube/track', {
+            method: 'POST',
+            body: JSON.stringify({
+              videoId: track.youtubeVideoId,
+              title: track.title,
+              artistName: track.artist.name,
+              channelTitle: track.youtubeChannelTitle || track.artist.name,
+              thumbnailUrl: track.album.coverUrl,
+              durationSec: track.durationSec,
+            }),
+          }).catch(() => {});
+          persistCurrentSnapshot(true);
+          return;
+        }
+
+        const ytStreamUrl = streamInfo.streamUrl;
+
+        dispatch(
+          setResolutionMeta({
+            provider: 'youtube_html5_audio',
+            notice: 'Streaming via HTML5 audio with background playback',
+          })
+        );
+
+        void gorsFetch('/api/youtube/track', {
+          method: 'POST',
+          body: JSON.stringify({
+            videoId: track.youtubeVideoId,
+            title: track.title,
+            artistName: track.artist.name,
+            channelTitle: track.youtubeChannelTitle || track.artist.name,
+            thumbnailUrl: track.album.coverUrl,
+            durationSec: track.durationSec,
+          }),
+        }).catch(() => {});
+
+        try {
+          await gorsAudio.playTrack({
+            track,
+            streamUrl: ytStreamUrl,
+            hlsMasterUrl: ytStreamUrl,
+            useHls: false,
+            crossfadeSec: latestState.crossfadeSec,
+            r128Enabled: latestState.r128Enabled,
+            targetLufs: latestState.targetLufs,
+            speed: latestState.speed,
+            pitchSemitones: latestState.pitchSemitones,
+            preservePitch: latestState.preservePitch,
+            volume: latestState.volume,
+            muted: latestState.muted,
+            eqBandsDb: latestState.eqBandsDb,
+            spatialWidth: latestState.spatialWidth,
+            startTimeSec,
+          });
+          dispatch(setIsPlaying(true));
+          dispatch(setIsBuffering(false));
+          persistCurrentSnapshot(true);
+          return;
+        } catch {
+          // Graceful fallback to YouTube IFrame player if direct <audio> is rejected
+          fallbackToIframeTracksRef.current.add(track.id);
+          ytAudioBridge.loadAndPlay(track.youtubeVideoId, {
+            volume: latestState.volume,
+            muted: latestState.muted,
+            speed: latestState.speed,
+            startSeconds: startTimeSec,
+          });
+          dispatch(
+            setResolutionMeta({
+              provider: 'youtube_data_api',
+              notice: 'Switched to YouTube embed fallback',
+            })
+          );
+          persistCurrentSnapshot(true);
+          return;
+        }
+      }
+
+      // Non-YouTube uploaded track or local vault audio
       try {
         const resolved = await gorsFetch<{
           resolution: { selectedProvider: string; reason: string };
@@ -170,6 +405,7 @@ export function usePlaybackController() {
           muted: state.muted,
           eqBandsDb: state.eqBandsDb,
           spatialWidth: state.spatialWidth,
+          startTimeSec,
         });
 
         dispatch(setIsPlaying(true));
@@ -183,9 +419,10 @@ export function usePlaybackController() {
         dispatch(setIsPlaying(false));
       } finally {
         dispatch(setIsBuffering(false));
+        persistCurrentSnapshot(true);
       }
     },
-    [dispatch, store]
+    [dispatch, persistCurrentSnapshot, shouldUseIframeForTrack, store]
   );
 
   const playTrackById = useCallback(
@@ -207,9 +444,33 @@ export function usePlaybackController() {
     [dispatch, playTrack, store]
   );
 
-  const togglePlayPause = useCallback(async () => {
+  const pausePlayback = useCallback(async () => {
     const state = store.getState().player;
-    const custom = store.getState().customization;
+    const active =
+      state.currentTrackId !== null
+        ? trackLookupRef.current.get(state.currentTrackId) ??
+          state.catalog.find((t) => t.id === state.currentTrackId)
+        : null;
+
+    if (shouldUseIframeForTrack(active)) {
+      ytAudioBridge.pause();
+    } else {
+      await gorsAudio.pause();
+    }
+    dispatch(setIsPlaying(false));
+    if (active) {
+      gorsAudio.updateMediaSession(active, {
+        isPlaying: false,
+        currentTimeSec: state.currentTimeSec,
+        durationSec: state.durationSec || active.durationSec,
+        playbackRate: state.speed,
+      });
+    }
+    persistCurrentSnapshot(true);
+  }, [dispatch, persistCurrentSnapshot, shouldUseIframeForTrack, store]);
+
+  const resumePlayback = useCallback(async () => {
+    const state = store.getState().player;
     const active =
       state.currentTrackId !== null
         ? trackLookupRef.current.get(state.currentTrackId) ??
@@ -218,36 +479,53 @@ export function usePlaybackController() {
 
     if (!active) return;
 
-    if (hasYouTubeStream(active, custom.youtubeStreamingEnabled)) {
-      if (state.isPlaying) {
-        ytAudioBridge.pause();
-        dispatch(setIsPlaying(false));
-      } else if (state.currentTimeSec === 0) {
-        await playTrack(active);
+    if (shouldUseIframeForTrack(active)) {
+      if (!ytAudioBridge.isSessionActive()) {
+        await playTrack(active, { startTimeSec: state.currentTimeSec });
       } else {
         ytAudioBridge.play();
         dispatch(setIsPlaying(true));
       }
+      gorsAudio.updateMediaSession(active, {
+        isPlaying: true,
+        currentTimeSec: state.currentTimeSec,
+        durationSec: state.durationSec || active.durationSec,
+        playbackRate: state.speed,
+      });
       return;
     }
 
-    if (state.isPlaying) {
-      await gorsAudio.pause();
-      dispatch(setIsPlaying(false));
-    } else if (state.currentTimeSec === 0) {
-      await playTrack(active);
+    // After a mobile page reload, <audio> has no loaded src yet: load cleanly at saved timestamp
+    if (!gorsAudio.hasActiveAudioLoadedFor(active.id) || state.currentTimeSec === 0) {
+      await playTrack(active, { startTimeSec: state.currentTimeSec });
     } else {
       await gorsAudio.resume();
       dispatch(setIsPlaying(true));
+      gorsAudio.updateMediaSession(active, {
+        isPlaying: true,
+        currentTimeSec: state.currentTimeSec,
+        durationSec: state.durationSec || active.durationSec,
+        playbackRate: state.speed,
+      });
     }
-  }, [dispatch, playTrack, store]);
+    persistCurrentSnapshot(true);
+  }, [dispatch, persistCurrentSnapshot, playTrack, shouldUseIframeForTrack, store]);
+
+  const togglePlayPause = useCallback(async () => {
+    const state = store.getState().player;
+    if (state.isPlaying) {
+      await pausePlayback();
+    } else {
+      await resumePlayback();
+    }
+  }, [pausePlayback, resumePlayback, store]);
 
   const playNext = useCallback(async () => {
     const nextId = getNextTrackId(1);
     if (nextId !== null) {
       await playTrackById(nextId);
     } else {
-      ytAudioBridge.pause();
+      ytAudioBridge.deactivate();
       await gorsAudio.pause();
       dispatch(setIsPlaying(false));
     }
@@ -255,13 +533,14 @@ export function usePlaybackController() {
 
   const playPrev = useCallback(async () => {
     const state = store.getState().player;
-    const custom = store.getState().customization;
+    const active =
+      state.currentTrackId !== null
+        ? trackLookupRef.current.get(state.currentTrackId) ??
+          state.catalog.find((t) => t.id === state.currentTrackId)
+        : null;
+
     if (state.currentTimeSec > 3) {
-      const active =
-        state.currentTrackId !== null
-          ? trackLookupRef.current.get(state.currentTrackId)
-          : null;
-      if (hasYouTubeStream(active, custom.youtubeStreamingEnabled)) {
+      if (shouldUseIframeForTrack(active)) {
         ytAudioBridge.seekTo(0);
       } else {
         gorsAudio.seek(0);
@@ -273,24 +552,25 @@ export function usePlaybackController() {
     if (prevId !== null) {
       await playTrackById(prevId);
     }
-  }, [dispatch, getNextTrackId, playTrackById, store]);
+  }, [dispatch, getNextTrackId, playTrackById, shouldUseIframeForTrack, store]);
 
   const seekTo = useCallback(
     (seconds: number) => {
       const state = store.getState().player;
-      const custom = store.getState().customization;
       const active =
         state.currentTrackId !== null
-          ? trackLookupRef.current.get(state.currentTrackId)
+          ? trackLookupRef.current.get(state.currentTrackId) ??
+            state.catalog.find((t) => t.id === state.currentTrackId)
           : null;
-      if (hasYouTubeStream(active, custom.youtubeStreamingEnabled)) {
+      if (shouldUseIframeForTrack(active)) {
         ytAudioBridge.seekTo(seconds);
       } else {
         gorsAudio.seek(seconds);
       }
       dispatch(setPlaybackProgress({ currentTimeSec: seconds }));
+      persistCurrentSnapshot(true);
     },
-    [dispatch, store]
+    [dispatch, persistCurrentSnapshot, shouldUseIframeForTrack, store]
   );
 
   const toggleOfflineDownload = useCallback(
@@ -319,9 +599,14 @@ export function usePlaybackController() {
     [dispatch, store]
   );
 
-  // Sync volume, mute, speed, and DSP in real time across both engines
+  // Sync volume, mute, speed, and DSP in real time across engines
   useEffect(() => {
-    if (hasYouTubeStream(currentTrack, youtubeStreamingEnabled)) {
+    const custom = store.getState().customization;
+    const isIframeActive =
+      hasYouTubeStream(currentTrack, youtubeStreamingEnabled) &&
+      (!hideVideoPlayer || (currentTrack ? fallbackToIframeTracksRef.current.has(currentTrack.id) : false));
+
+    if (isIframeActive && custom.youtubeStreamingEnabled) {
       ytAudioBridge.setVolume(volume);
       ytAudioBridge.setMuted(muted);
       ytAudioBridge.setPlaybackRate(speed);
@@ -342,6 +627,7 @@ export function usePlaybackController() {
   }, [
     currentTrack,
     youtubeStreamingEnabled,
+    hideVideoPlayer,
     r128Enabled,
     targetLufs,
     speed,
@@ -351,9 +637,28 @@ export function usePlaybackController() {
     muted,
     eqBandsDb,
     spatialWidth,
+    store,
   ]);
 
-  // Bind HTML5 audio engine callbacks & Media Session API once
+  // Keep latest handlers in refs so Media Session OS buttons always run up-to-date logic
+  const handlersRef = useRef({
+    play: resumePlayback,
+    pause: pausePlayback,
+    prev: playPrev,
+    next: playNext,
+    seek: seekTo,
+    persist: persistCurrentSnapshot,
+  });
+  handlersRef.current = {
+    play: resumePlayback,
+    pause: pausePlayback,
+    prev: playPrev,
+    next: playNext,
+    seek: seekTo,
+    persist: persistCurrentSnapshot,
+  };
+
+  // Bind HTML5 audio engine callbacks & full Media Session API once
   useEffect(() => {
     void gorsAudio.getCachedTrackIds().then((ids) => {
       dispatch(setOfflineTrackIds(ids));
@@ -370,6 +675,21 @@ export function usePlaybackController() {
 
         const state = store.getState().player;
         const activeId = state.currentTrackId;
+        const active =
+          activeId !== null
+            ? trackLookupRef.current.get(activeId) ??
+              state.catalog.find((t) => t.id === activeId)
+            : null;
+        if (active) {
+          gorsAudio.updateMediaSessionPosition(
+            timeSec,
+            durationSec || state.durationSec || active.durationSec,
+            state.speed
+          );
+        }
+
+        handlersRef.current.persist(false);
+
         if (activeId && timeSec >= 5 && loggedTrackPlayRef.current !== activeId) {
           loggedTrackPlayRef.current = activeId;
           void gorsFetch('/api/plays', {
@@ -385,12 +705,44 @@ export function usePlaybackController() {
         }
       },
       onEnded: () => {
-        void playNext();
+        void handlersRef.current.next();
       },
       onError: (msg) => {
+        const state = store.getState().player;
+        const custom = store.getState().customization;
+        const active =
+          state.currentTrackId !== null
+            ? trackLookupRef.current.get(state.currentTrackId) ??
+              state.catalog.find((t) => t.id === state.currentTrackId)
+            : null;
+
+        // If direct HTML5 <audio> failed on a YouTube track, transparently fall back to YouTube IFrame once
+        if (
+          active &&
+          hasYouTubeStream(active, custom.youtubeStreamingEnabled) &&
+          !fallbackToIframeTracksRef.current.has(active.id)
+        ) {
+          fallbackToIframeTracksRef.current.add(active.id);
+          ytAudioBridge.loadAndPlay(active.youtubeVideoId!, {
+            volume: state.volume,
+            muted: state.muted,
+            speed: state.speed,
+            startSeconds: state.currentTimeSec,
+          });
+          dispatch(
+            setResolutionMeta({
+              provider: 'youtube_data_api',
+              notice: 'Switched to YouTube embed fallback',
+            })
+          );
+          return;
+        }
+
+        dispatch(setIsBuffering(false));
+        dispatch(setIsPlaying(false));
         dispatch(
           setResolutionMeta({
-            provider: store.getState().player.activeProvider,
+            provider: state.activeProvider,
             notice: msg,
           })
         );
@@ -398,13 +750,22 @@ export function usePlaybackController() {
     });
 
     gorsAudio.bindMediaSessionHandlers({
-      onPlay: () => void togglePlayPause(),
-      onPause: () => void togglePlayPause(),
-      onPrev: () => void playPrev(),
-      onNext: () => void playNext(),
-      onSeek: (sec) => seekTo(sec),
+      onPlay: () => void handlersRef.current.play(),
+      onPause: () => void handlersRef.current.pause(),
+      onPrev: () => void handlersRef.current.prev(),
+      onNext: () => void handlersRef.current.next(),
+      onSeek: (sec) => handlersRef.current.seek(sec),
+      onSeekBackward: (offset) => {
+        const cur = store.getState().player.currentTimeSec;
+        handlersRef.current.seek(Math.max(0, cur - offset));
+      },
+      onSeekForward: (offset) => {
+        const s = store.getState().player;
+        const maxDur = s.durationSec || Number.MAX_SAFE_INTEGER;
+        handlersRef.current.seek(Math.min(maxDur, s.currentTimeSec + offset));
+      },
     });
-  }, [dispatch, playNext, playPrev, seekTo, store, togglePlayPause]);
+  }, [dispatch, store]);
 
   return {
     currentTrack,

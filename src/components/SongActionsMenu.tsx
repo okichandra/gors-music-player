@@ -268,7 +268,11 @@ export const SongActionsMenu: React.FC<SongActionsMenuProps> = ({
                     >
                       <span className="truncate">{pl.title}</span>
                       {pl.trackIds.includes(track.id) && (
-                        <Check className="h-3 w-3 text-[#1ED760] shrink-0" aria-hidden="true" />
+                        <Check
+                          className="h-3 w-3 shrink-0"
+                          style={{ color: 'var(--gors-accent, #7C9CF5)' }}
+                          aria-hidden="true"
+                        />
                       )}
                     </button>
                   ))}

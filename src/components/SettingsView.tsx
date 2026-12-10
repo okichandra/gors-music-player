@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUp, Database, Radio, Save } from 'lucide-react';
-import type { LyricSyncMode } from '../core/audioMath';
 import { gorsFetch } from '../lib/apiClient';
 import {
   BACKGROUND_STYLE_NAMES,
@@ -16,7 +15,6 @@ import {
   setLenisLerp,
   setLenisSmoothScroll,
   setLyricsMovingBlur,
-  setLyricsSyncMode,
   setPlayerStyle,
   setSwipeSeekGesture,
   setYoutubeAudioQuality,
@@ -202,19 +200,12 @@ export const SettingsView: React.FC = () => {
             />
           </label>
 
-          <label className="flex items-center justify-between text-xs text-white/75">
-            <span>Lyrics sync mode</span>
-            <select
-              aria-label="Lyrics sync mode"
-              value={custom.lyricsSyncMode}
-              onChange={(e) => dispatch(setLyricsSyncMode(e.target.value as LyricSyncMode))}
-              className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-xs text-white"
-            >
-              <option value="auto" className="bg-[#121620]">Auto (Line for low tempo)</option>
-              <option value="line" className="bg-[#121620]">Line-by-Line</option>
-              <option value="char" className="bg-[#121620]">Character-by-Character</option>
-            </select>
-          </label>
+          <div className="flex items-center justify-between text-xs text-white/75">
+            <span>Lyrics priority</span>
+            <span className="text-white/90 font-medium">
+              BetterLyrics → YouLy+ → Unison → LRCLIB
+            </span>
+          </div>
         </section>
 
         {/* Local Personal Database */}

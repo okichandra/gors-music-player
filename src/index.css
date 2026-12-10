@@ -8,8 +8,9 @@
   --gors-border: rgba(255, 255, 255, 0.14);
   --gors-text: #f5f7fa;
   --gors-muted: rgba(245, 247, 250, 0.62);
-  --gors-accent: #e5a95e;
-  --gors-accent-muted: rgba(229, 169, 94, 0.16);
+  --gors-accent: #7c9cf5;
+  --gors-accent-fg: #080a0f;
+  --gors-accent-muted: rgba(124, 156, 245, 0.16);
 }
 
 @layer base {
@@ -43,37 +44,13 @@
   border: 1px solid rgba(255, 255, 255, 0.18);
 }
 
-/* GPU-only word slide-up animation for synced lyrics */
-@keyframes gors-word-rise {
-  0% {
-    opacity: 0.42;
-    transform: translate3d(0, 11px, 0);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+/* Hidden scrollbar helper for smooth lyrics stage */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
-
-.gors-word-rise {
-  animation: gors-word-rise 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
-}
-
-@keyframes gors-char-rise {
-  0% {
-    opacity: 0.45;
-    transform: translate3d(0, 6px, 0);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-.gors-char-rise {
-  animation: gors-char-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @keyframes gors-inst-pulse {

@@ -64,9 +64,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   const userLabel =
     userDisplayName?.trim() || (userEmail ? userEmail.split('@')[0] : '');
 
+  const coverBgActive = activeView === 'player' || activeView === 'lyrics';
+
   return (
     <>
-      <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#080A0F]/85 backdrop-blur-md">
+      <header
+        className={`sticky top-0 z-40 border-b border-white/[0.08] backdrop-blur-xl transition-colors duration-500 ${
+          coverBgActive ? 'bg-[#080A0F]/35' : 'bg-[#080A0F]/80'
+        }`}
+      >
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
           {/* Left: Mobile drawer trigger + GORS Brand */}
           <div className="flex items-center gap-2.5 shrink-0">

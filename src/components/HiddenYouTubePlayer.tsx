@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { gorsAudio } from '../audio/gorsAudioEngine';
 import { ytAudioBridge } from '../audio/ytAudioBridge';
 import { youtubeItemToTrackDTO } from '../core/youtubeTrack';
 import { gorsFetch } from '../lib/apiClient';
@@ -93,7 +94,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
   const readyRef = useRef(false);
   const pendingCommandRef = useRef<{
     videoId: string;
-    opts?: { volume?: number; muted?: boolean; speed?: number };
+    opts?: { volume?: number; muted?: boolean; speed?: number; startSeconds?: number };
   } | null>(null);
   const fallbackAttemptedRef = useRef<Set<string>>(new Set());
 
@@ -131,6 +132,10 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
     const startProgressTimer = () => {
       clearProgressTimer();
       progressTimer = window.setInterval(() => {
+        if (!ytAudioBridge.isSessionActive()) {
+          clearProgressTimer();
+          return;
+        }
         const p = playerRef.current;
         if (!p || !readyRef.current) return;
         try {
@@ -144,6 +149,13 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
                 durationSec: Number.isFinite(dur) && dur > 0 ? dur : undefined,
               })
             );
+            if (currentTrackRef.current) {
+              gorsAudio.updateMediaSessionPosition(
+                cur,
+                Number.isFinite(dur) && dur > 0 ? dur : currentTrackRef.current.durationSec,
+                speedRef.current
+              );
+            }
           }
         } catch {
           // Ignore transient player polling
@@ -153,7 +165,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
 
     const applyOpts = (
       p: YTPlayerInstance,
-      opts?: { volume?: number; muted?: boolean; speed?: number }
+      opts?: { volume?: number; muted?: boolean; speed?: number; startSeconds?: number }
     ) => {
       const vol = opts?.volume ?? volumeRef.current;
       const isMuted = opts?.muted ?? mutedRef.current;
@@ -244,23 +256,36 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
               if (cmd.videoId !== initialVideoId) {
                 playerRef.current.loadVideoById(cmd.videoId);
               }
+              if (cmd.opts?.startSeconds && cmd.opts.startSeconds > 0.25) {
+                playerRef.current.seekTo(cmd.opts.startSeconds, true);
+              }
               playerRef.current.playVideo();
-            } else {
+            } else if (ytAudioBridge.isSessionActive()) {
               playerRef.current.playVideo();
             }
           },
           onStateChange: (event) => {
-            if (cancelled) return;
+            if (cancelled || !ytAudioBridge.isSessionActive()) return;
             const state = event.data;
             if (state === 1) {
               dispatch(setIsBuffering(false));
               dispatch(setIsPlaying(true));
+              if (currentTrackRef.current) {
+                gorsAudio.updateMediaSession(currentTrackRef.current, {
+                  isPlaying: true,
+                  durationSec: currentTrackRef.current.durationSec,
+                  playbackRate: speedRef.current,
+                });
+              }
               startProgressTimer();
             } else if (state === 3) {
               dispatch(setIsBuffering(true));
             } else if (state === 2) {
               dispatch(setIsBuffering(false));
               dispatch(setIsPlaying(false));
+              if (currentTrackRef.current) {
+                gorsAudio.updateMediaSession(currentTrackRef.current, { isPlaying: false });
+              }
               clearProgressTimer();
             } else if (state === 0) {
               clearProgressTimer();
@@ -271,6 +296,7 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
           },
           onError: (event) => {
             clearProgressTimer();
+            if (!ytAudioBridge.isSessionActive()) return;
             const failedTrack = currentTrackRef.current;
             const shouldTryFallback =
               failedTrack?.youtubeVideoId &&
@@ -357,8 +383,9 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
       }
     };
 
-    // Preload script only (without invalid empty videoId) so YT.Player is ready synchronously on first tap
-    loadScriptIfNeeded();
+    if (!hideVideoPlayer) {
+      loadScriptIfNeeded();
+    }
 
     ytAudioBridge.register({
       loadAndPlay: (videoId, opts) => {
@@ -366,6 +393,9 @@ export const HiddenYouTubePlayer: React.FC<HiddenYouTubePlayerProps> = ({
         if (playerRef.current && readyRef.current) {
           applyOpts(playerRef.current, opts);
           playerRef.current.loadVideoById(videoId);
+          if (opts?.startSeconds && opts.startSeconds > 0.25) {
+            playerRef.current.seekTo(opts.startSeconds, true);
+          }
           playerRef.current.playVideo();
         } else {
           pendingCommandRef.current = { videoId, opts };
