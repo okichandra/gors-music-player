@@ -26,7 +26,7 @@ export function youtubeItemToTrackDTO(item: YouTubeTrackInput): TrackDTO {
       ? item.thumbnailUrl
       : cleanVideoId
       ? `https://i.ytimg.com/vi/${cleanVideoId}/hqdefault.jpg`
-      : '/src/assets/images/album_nocturne_amber_1794838682251.jpg';
+      : '';
 
   return {
     id: mappedId,

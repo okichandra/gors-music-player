@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { gorsFetch, setLocalAuthToken } from './lib/apiClient';
 import { usePlaybackController } from './hooks/usePlaybackController';
@@ -9,9 +9,11 @@ import { AuthModal, type AuthUserDTO } from './components/AuthModal';
 import { HiddenYouTubePlayer } from './components/HiddenYouTubePlayer';
 import type { PlaylistDTO } from './components/DiscoverView';
 import {
+  hydrateAudioSettings,
   setCatalog,
   setCatalogError,
   setCatalogLoading,
+  setLikedSongs,
   type TrackDTO,
 } from './store/playerSlice';
 import { hydrateCustomization } from './store/customizationSlice';
@@ -73,13 +75,24 @@ const ViewSuspenseFallback: React.FC = () => (
 export default function App() {
   const dispatch = useAppDispatch();
   const activeView = useAppSelector((s) => s.player.activeView);
-  const dynamicColorEnabled = useAppSelector((s) => s.customization.dynamicColorEnabled);
-  const dynamicColorIntensity = useAppSelector(
-    (s) => s.customization.dynamicColorIntensity
-  );
-  const lenisSmoothScroll = useAppSelector((s) => s.customization.lenisSmoothScroll);
-  const lenisLerp = useAppSelector((s) => s.customization.lenisLerp);
-  const animationSpeed = useAppSelector((s) => s.customization.animationSpeed);
+  const customization = useAppSelector((s) => s.customization);
+  const dynamicColorEnabled = customization.dynamicColorEnabled;
+  const dynamicColorIntensity = customization.dynamicColorIntensity;
+  const lenisSmoothScroll = customization.lenisSmoothScroll;
+  const lenisLerp = customization.lenisLerp;
+  const animationSpeed = customization.animationSpeed;
+
+  const volume = useAppSelector((s) => s.player.volume);
+  const eqBandsDb = useAppSelector((s) => s.player.eqBandsDb);
+  const eqPreset = useAppSelector((s) => s.player.eqPreset);
+  const r128Enabled = useAppSelector((s) => s.player.r128Enabled);
+  const targetLufs = useAppSelector((s) => s.player.targetLufs);
+  const speed = useAppSelector((s) => s.player.speed);
+  const pitchSemitones = useAppSelector((s) => s.player.pitchSemitones);
+  const preservePitch = useAppSelector((s) => s.player.preservePitch);
+  const crossfadeSec = useAppSelector((s) => s.player.crossfadeSec);
+  const spatialWidth = useAppSelector((s) => s.player.spatialWidth);
+  const streamMode = useAppSelector((s) => s.player.streamMode);
 
   const {
     currentTrack,
@@ -97,10 +110,27 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [playlists, setPlaylists] = useState<PlaylistDTO[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
+  const [selectedLikedSongs, setSelectedLikedSongs] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const prefsHydratedRef = useRef(false);
+
+  const handleSelectPlaylist = useCallback((id: number | null) => {
+    setSelectedPlaylistId(id);
+    setSelectedLikedSongs(false);
+  }, []);
+
+  const handleSelectLikedSongs = useCallback((open: boolean) => {
+    setSelectedLikedSongs(open);
+    if (open) setSelectedPlaylistId(null);
+  }, []);
+
+  const handleClearPlaylistFilter = useCallback(() => {
+    setSelectedPlaylistId(null);
+    setSelectedLikedSongs(false);
+  }, []);
 
   const loadPlaylists = useCallback(async () => {
     try {
@@ -111,18 +141,39 @@ export default function App() {
     }
   }, []);
 
+  const loadLikedSongs = useCallback(async () => {
+    try {
+      const res = await gorsFetch<{ trackIds: number[]; tracks: TrackDTO[] }>(
+        '/api/liked-songs'
+      );
+      dispatch(setLikedSongs(res));
+    } catch {
+      // Ignore if liked songs endpoint is temporarily unavailable
+    }
+  }, [dispatch]);
+
   const loadPreferences = useCallback(async () => {
     try {
       const res = await gorsFetch<{ preferences: Record<string, unknown> }>('/api/preferences');
       if (res.preferences && Object.keys(res.preferences).length > 0) {
-        dispatch(hydrateCustomization(res.preferences));
+        const { audioSettings, ...customFields } = res.preferences as Record<string, unknown> & {
+          audioSettings?: Record<string, unknown>;
+        };
+        if (Object.keys(customFields).length > 0) {
+          dispatch(hydrateCustomization(customFields));
+        }
+        if (audioSettings && typeof audioSettings === 'object') {
+          dispatch(hydrateAudioSettings(audioSettings));
+        }
       }
     } catch {
       // Ignore if preferences not yet saved
+    } finally {
+      prefsHydratedRef.current = true;
     }
   }, [dispatch]);
 
-  // Initial catalog, local auth session hydration, playlists & preferences fetch
+  // Initial catalog, local auth session hydration, playlists, liked songs & preferences fetch
   useEffect(() => {
     let mounted = true;
     dispatch(setCatalogLoading(true));
@@ -153,6 +204,7 @@ export default function App() {
       .finally(() => {
         if (mounted) {
           void loadPlaylists();
+          void loadLikedSongs();
           void loadPreferences();
         }
       });
@@ -160,7 +212,49 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [dispatch, loadPlaylists, loadPreferences]);
+  }, [dispatch, loadLikedSongs, loadPlaylists, loadPreferences]);
+
+  // Debounced persistence of customization + audio DSP preferences for active user/session
+  useEffect(() => {
+    if (!prefsHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void gorsFetch('/api/preferences', {
+        method: 'PUT',
+        body: JSON.stringify({
+          preferences: {
+            ...customization,
+            audioSettings: {
+              volume,
+              eqBandsDb,
+              eqPreset,
+              r128Enabled,
+              targetLufs,
+              speed,
+              pitchSemitones,
+              preservePitch,
+              crossfadeSec,
+              spatialWidth,
+              streamMode,
+            },
+          },
+        }),
+      }).catch(() => {});
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [
+    customization,
+    volume,
+    eqBandsDb,
+    eqPreset,
+    r128Enabled,
+    targetLufs,
+    speed,
+    pitchSemitones,
+    preservePitch,
+    crossfadeSec,
+    spatialWidth,
+    streamMode,
+  ]);
 
   // Album-art powered dynamic accent color
   useEffect(() => {
@@ -214,10 +308,13 @@ export default function App() {
       setUserEmail(user.email);
       setUserDisplayName(user.displayName);
       setSelectedPlaylistId(null);
+      setSelectedLikedSongs(false);
+      prefsHydratedRef.current = false;
       void loadPlaylists();
+      void loadLikedSongs();
       void loadPreferences();
     },
-    [loadPlaylists, loadPreferences]
+    [loadLikedSongs, loadPlaylists, loadPreferences]
   );
 
   const handleSignOut = useCallback(async () => {
@@ -231,10 +328,13 @@ export default function App() {
       setUserEmail(null);
       setUserDisplayName(null);
       setSelectedPlaylistId(null);
+      setSelectedLikedSongs(false);
+      prefsHydratedRef.current = false;
       void loadPlaylists();
+      void loadLikedSongs();
       void loadPreferences();
     }
-  }, [loadPlaylists, loadPreferences]);
+  }, [loadLikedSongs, loadPlaylists, loadPreferences]);
 
   const motionDuration =
     animationSpeed === 'reduced'
@@ -286,7 +386,9 @@ export default function App() {
         <Sidebar
           playlists={playlists}
           selectedPlaylistId={selectedPlaylistId}
-          onSelectPlaylist={setSelectedPlaylistId}
+          selectedLikedSongs={selectedLikedSongs}
+          onSelectPlaylist={handleSelectPlaylist}
+          onSelectLikedSongs={() => handleSelectLikedSongs(true)}
           onRefreshPlaylists={() => void loadPlaylists()}
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
@@ -308,13 +410,14 @@ export default function App() {
                   <DiscoverView
                     playlists={playlists}
                     selectedPlaylistId={selectedPlaylistId}
-                    onClearPlaylistFilter={() => setSelectedPlaylistId(null)}
+                    selectedLikedSongs={selectedLikedSongs}
+                    onSelectPlaylist={handleSelectPlaylist}
+                    onSelectLikedSongs={handleSelectLikedSongs}
+                    onClearPlaylistFilter={handleClearPlaylistFilter}
                     onRefreshPlaylists={() => void loadPlaylists()}
                     onPlayTrack={(track) => void playTrack(track)}
                     onTogglePlay={() => void togglePlayPause()}
                     onToggleOffline={(id) => void toggleOfflineDownload(id)}
-                    searchQuery={searchQuery}
-                    onSearchChange={setSearchQuery}
                   />
                 )}
 
@@ -347,6 +450,8 @@ export default function App() {
 
                 {activeView === 'artist' && (
                   <ArtistView
+                    playlists={playlists}
+                    onRefreshPlaylists={() => void loadPlaylists()}
                     onPlayTrack={(track) => void playTrack(track)}
                     onTogglePlay={() => void togglePlayPause()}
                     onToggleOffline={(id) => void toggleOfflineDownload(id)}
@@ -355,6 +460,8 @@ export default function App() {
 
                 {activeView === 'album' && (
                   <AlbumView
+                    playlists={playlists}
+                    onRefreshPlaylists={() => void loadPlaylists()}
                     onPlayTrack={(track) => void playTrack(track)}
                     onTogglePlay={() => void togglePlayPause()}
                     onToggleOffline={(id) => void toggleOfflineDownload(id)}

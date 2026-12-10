@@ -27,14 +27,20 @@ import {
   type TrackDTO,
 } from '../store/playerSlice';
 import { useAppDispatch, useAppSelector } from '../store/store';
+import type { PlaylistDTO } from './DiscoverView';
+import { SongActionsMenu } from './SongActionsMenu';
 
 interface ArtistAndAlbumProps {
+  playlists: PlaylistDTO[];
+  onRefreshPlaylists: () => void;
   onPlayTrack: (track: TrackDTO) => void;
   onTogglePlay: () => void;
   onToggleOffline: (trackId: number) => void;
 }
 
 export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
+  playlists,
+  onRefreshPlaylists,
   onPlayTrack,
   onTogglePlay,
   onToggleOffline,
@@ -324,7 +330,7 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2.5 shrink-0">
                     <span className="text-xs font-mono-tabular text-white/55">
                       {formatTimecode(track.durationSec)}
                     </span>
@@ -342,6 +348,11 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
                         )}
                       </button>
                     )}
+                    <SongActionsMenu
+                      track={track}
+                      playlists={playlists}
+                      onRefreshPlaylists={onRefreshPlaylists}
+                    />
                   </div>
                 </div>
               );
@@ -354,6 +365,8 @@ export const ArtistView: React.FC<ArtistAndAlbumProps> = ({
 };
 
 export const AlbumView: React.FC<ArtistAndAlbumProps> = ({
+  playlists,
+  onRefreshPlaylists,
   onPlayTrack,
   onTogglePlay,
   onToggleOffline,
@@ -616,7 +629,7 @@ export const AlbumView: React.FC<ArtistAndAlbumProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 shrink-0">
                   <span className="text-xs font-mono-tabular text-white/50">
                     {formatTimecode(track.durationSec)}
                   </span>
@@ -634,6 +647,11 @@ export const AlbumView: React.FC<ArtistAndAlbumProps> = ({
                       )}
                     </button>
                   )}
+                  <SongActionsMenu
+                    track={track}
+                    playlists={playlists}
+                    onRefreshPlaylists={onRefreshPlaylists}
+                  />
                 </div>
               </div>
             );

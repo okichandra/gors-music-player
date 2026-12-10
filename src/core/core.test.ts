@@ -15,7 +15,20 @@ import {
   computeLyricLineState,
   computeLyricWordState,
   getLyricLineVisualParams,
+  shouldUseLineByLineSync,
 } from './audioMath';
+import {
+  generateTrackWaveform,
+  computeWaveformSeekTime,
+  reorderArray,
+} from './waveform';
+import {
+  CONTINENTS,
+  COUNTRIES,
+  findContinent,
+  findCountry,
+  getCountriesByContinent,
+} from './worldMapData';
 import { MemorySearchCache, extractYouTubeDurationSec } from './searchCache';
 import { hashPassword, verifyPassword, isValidEmail } from '../server/localAuth';
 import {
@@ -295,4 +308,52 @@ test('parseLrcContent parses sorted synced timestamps and supports plain fallbac
 
   const duringInstrumental = computeLyricLineState(instLines, 152.0, 260);
   assert.equal(duringInstrumental.activeIndex, 1);
+});
+
+test('shouldUseLineByLineSync selects line-by-line for low-tempo songs and sparse phrasing', () => {
+  const fastLines = [
+    { timeSec: 10, text: 'Fast line one' },
+    { timeSec: 13, text: 'Fast line two' },
+    { timeSec: 16, text: 'Fast line three' },
+  ];
+  const slowLines = [
+    { timeSec: 10, text: 'Slow ballad line one' },
+    { timeSec: 17.5, text: 'Slow ballad line two' },
+    { timeSec: 25, text: 'Slow ballad line three' },
+  ];
+
+  assert.equal(shouldUseLineByLineSync({ lines: fastLines, explicitMode: 'line' }), true);
+  assert.equal(shouldUseLineByLineSync({ lines: slowLines, explicitMode: 'char' }), false);
+  assert.equal(shouldUseLineByLineSync({ lines: fastLines, bpm: 74, explicitMode: 'auto' }), true);
+  assert.equal(shouldUseLineByLineSync({ lines: slowLines, bpm: 110, explicitMode: 'auto' }), true);
+  assert.equal(shouldUseLineByLineSync({ lines: fastLines, bpm: 120, explicitMode: 'auto' }), false);
+});
+
+test('Waveform generator produces deterministic bounded amplitudes, seek math, and array reorder', () => {
+  const barsA = generateTrackWaveform('yt-video-123', 48);
+  const barsB = generateTrackWaveform('yt-video-123', 48);
+  const barsC = generateTrackWaveform('yt-video-999', 48);
+
+  assert.equal(barsA.length, 48);
+  assert.deepEqual(barsA, barsB);
+  assert.notDeepEqual(barsA, barsC);
+  assert.ok(barsA.every((v) => v >= 0.18 && v <= 1.0));
+
+  assert.equal(computeWaveformSeekTime(0.5, 200), 100);
+  assert.equal(computeWaveformSeekTime(-0.2, 200), 0);
+  assert.equal(computeWaveformSeekTime(1.5, 200), 200);
+
+  assert.deepEqual(reorderArray([10, 20, 30, 40], 0, 2), [20, 30, 10, 40]);
+  assert.deepEqual(reorderArray([10, 20, 30, 40], 3, 1), [10, 40, 20, 30]);
+});
+
+test('World Song Map covers all continents with clickable country nodes', () => {
+  assert.equal(CONTINENTS.length, 6);
+  assert.ok(COUNTRIES.length >= 20);
+  for (const continent of CONTINENTS) {
+    const nodes = getCountriesByContinent(continent.id);
+    assert.ok(nodes.length >= 2, `${continent.name} should have countries`);
+  }
+  assert.equal(findContinent('asia')?.name, 'Asia');
+  assert.equal(findCountry('jp')?.name, 'Japan');
 });

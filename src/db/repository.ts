@@ -18,20 +18,27 @@ import {
 import { SEED_ALBUMS, SEED_ARTISTS, SEED_TRACKS } from '../data/catalogSeed.ts';
 import {
   sqliteAddTrackToPlaylistRecord,
+  sqliteClaimGuestData,
   sqliteCreatePlaylistRecord,
   sqliteCreateSyncJob,
   sqliteCreateUploadedTrackRecord,
+  sqliteDeletePlaylistRecord,
   sqliteEnsureSeeded,
   sqliteGetCatalogTracks,
+  sqliteGetLikedTracks,
   sqliteGetListeningStats,
   sqliteGetLyricsForTrack,
   sqliteGetTrackById,
   sqliteGetUploadedTracks,
   sqliteGetUserPlaylists,
   sqliteGetUserPreferences,
+  sqliteLikeTrack,
   sqliteRecordPlayEvent,
+  sqliteRemoveTrackFromPlaylistRecord,
   sqliteSaveLyricTranslations,
   sqliteSaveUserPreferences,
+  sqliteUnlikeTrack,
+  sqliteUpdatePlaylistRecord,
   sqliteUpdateSyncJobStatus,
   sqliteUpsertUserRecord,
 } from './localSqlite.ts';
@@ -474,8 +481,12 @@ export async function createPlaylistRecord(params: {
   }
 }
 
-export async function addTrackToPlaylistRecord(playlistId: number, trackId: number) {
-  if (useLocalSqlite()) return sqliteAddTrackToPlaylistRecord(playlistId, trackId);
+export async function addTrackToPlaylistRecord(
+  playlistId: number,
+  trackId: number,
+  uid?: string
+) {
+  if (useLocalSqlite()) return sqliteAddTrackToPlaylistRecord(playlistId, trackId, uid);
   try {
     const existing = await db
       .select()
@@ -493,6 +504,42 @@ export async function addTrackToPlaylistRecord(playlistId: number, trackId: numb
     console.error('Database insert failed in addTrackToPlaylistRecord:', error);
     throw new Error('Failed to add track to playlist.', { cause: error });
   }
+}
+
+export async function updatePlaylistRecord(
+  uid: string,
+  playlistId: number,
+  patch: { title?: string; description?: string; trackIds?: number[] }
+) {
+  return sqliteUpdatePlaylistRecord(uid, playlistId, patch);
+}
+
+export async function deletePlaylistRecord(uid: string, playlistId: number) {
+  return sqliteDeletePlaylistRecord(uid, playlistId);
+}
+
+export async function removeTrackFromPlaylistRecord(
+  uid: string,
+  playlistId: number,
+  trackId: number
+) {
+  return sqliteRemoveTrackFromPlaylistRecord(uid, playlistId, trackId);
+}
+
+export async function getLikedTracks(uid: string) {
+  return sqliteGetLikedTracks(uid);
+}
+
+export async function likeTrack(uid: string, trackId: number) {
+  return sqliteLikeTrack(uid, trackId);
+}
+
+export async function unlikeTrack(uid: string, trackId: number) {
+  return sqliteUnlikeTrack(uid, trackId);
+}
+
+export function claimGuestData(guestUid: string, userUid: string) {
+  return sqliteClaimGuestData(guestUid, userUid);
 }
 
 export async function recordPlayEvent(params: {

@@ -169,9 +169,18 @@ function initSchema(db: DatabaseSync) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS liked_songs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_uid TEXT NOT NULL,
+      track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_uid, track_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_local_sessions_uid ON local_sessions(user_uid);
     CREATE INDEX IF NOT EXISTS idx_playlists_uid ON playlists(user_uid);
     CREATE INDEX IF NOT EXISTS idx_play_history_uid ON play_history(user_uid);
+    CREATE INDEX IF NOT EXISTS idx_liked_songs_uid ON liked_songs(user_uid);
   `);
 
   // Purge any legacy plain dummy catalog tracks or starter playlist
@@ -213,77 +222,80 @@ export function sqliteEnsureSeeded(): void {
   getSqliteDb();
 }
 
+function mapSqliteTrackRow(r: Record<string, unknown>): CatalogTrackDTO {
+  const providers = JSON.parse(String(r.t_source_providers_json)) as SourceProviderRef[];
+  const isrcStr = String(r.t_isrc);
+  const ytRef = providers.find((p) => p.provider === 'ytmusic' && p.externalId);
+  const ytVideoId = ytRef?.externalId || (isrcStr.startsWith('YT:') ? isrcStr.slice(3) : undefined);
+
+  return {
+    id: Number(r.t_id),
+    isrc: isrcStr,
+    trackNumber: Number(r.t_track_number),
+    title: String(r.t_title),
+    durationSec: Number(r.t_duration_sec),
+    lufsIntegrated: Number(r.t_lufs_integrated),
+    truePeakDb: Number(r.t_true_peak_db),
+    bpm: Number(r.t_bpm),
+    musicalKey: String(r.t_musical_key),
+    sampleRateHz: Number(r.t_sample_rate_hz),
+    bitDepth: Number(r.t_bit_depth),
+    explicit: Boolean(r.t_explicit),
+    sourceProviders: providers,
+    audioParams: JSON.parse(String(r.t_audio_params_json)) as AudioSynthesisParams,
+    youtubeVideoId: ytVideoId,
+    youtubeChannelTitle: ytVideoId ? String(r.al_title) : undefined,
+    album: {
+      id: Number(r.al_id),
+      slug: String(r.al_slug),
+      title: String(r.al_title),
+      releaseYear: Number(r.al_release_year),
+      coverUrl: String(r.al_cover_url),
+      dominantColor: String(r.al_dominant_color),
+      secondaryColor: String(r.al_secondary_color),
+      genre: String(r.al_genre),
+      label: String(r.al_label),
+      upc: String(r.al_upc),
+    },
+    artist: {
+      id: Number(r.ar_id),
+      slug: String(r.ar_slug),
+      name: String(r.ar_name),
+      bio: String(r.ar_bio),
+      country: String(r.ar_country),
+      imageUrl: String(r.ar_image_url),
+      genres: JSON.parse(String(r.ar_genres_json)) as string[],
+      monthlyListeners: Number(r.ar_monthly_listeners),
+    },
+  };
+}
+
+const TRACK_SELECT_SQL = `
+  SELECT
+    t.id AS t_id, t.isrc AS t_isrc, t.track_number AS t_track_number, t.title AS t_title,
+    t.duration_sec AS t_duration_sec, t.lufs_integrated AS t_lufs_integrated,
+    t.true_peak_db AS t_true_peak_db, t.bpm AS t_bpm, t.musical_key AS t_musical_key,
+    t.sample_rate_hz AS t_sample_rate_hz, t.bit_depth AS t_bit_depth,
+    t.explicit AS t_explicit, t.source_providers_json AS t_source_providers_json,
+    t.audio_params_json AS t_audio_params_json,
+    al.id AS al_id, al.slug AS al_slug, al.title AS al_title, al.release_year AS al_release_year,
+    al.cover_url AS al_cover_url, al.dominant_color AS al_dominant_color,
+    al.secondary_color AS al_secondary_color, al.genre AS al_genre, al.label AS al_label, al.upc AS al_upc,
+    ar.id AS ar_id, ar.slug AS ar_slug, ar.name AS ar_name, ar.bio AS ar_bio,
+    ar.country AS ar_country, ar.image_url AS ar_image_url,
+    ar.genres_json AS ar_genres_json, ar.monthly_listeners AS ar_monthly_listeners
+  FROM tracks t
+  INNER JOIN albums al ON t.album_id = al.id
+  INNER JOIN artists ar ON t.artist_id = ar.id
+`;
+
 export function sqliteGetCatalogTracks(query?: string): CatalogTrackDTO[] {
   const db = getSqliteDb();
   const rows = db
-    .prepare(`
-      SELECT
-        t.id AS t_id, t.isrc AS t_isrc, t.track_number AS t_track_number, t.title AS t_title,
-        t.duration_sec AS t_duration_sec, t.lufs_integrated AS t_lufs_integrated,
-        t.true_peak_db AS t_true_peak_db, t.bpm AS t_bpm, t.musical_key AS t_musical_key,
-        t.sample_rate_hz AS t_sample_rate_hz, t.bit_depth AS t_bit_depth,
-        t.explicit AS t_explicit, t.source_providers_json AS t_source_providers_json,
-        t.audio_params_json AS t_audio_params_json,
-        al.id AS al_id, al.slug AS al_slug, al.title AS al_title, al.release_year AS al_release_year,
-        al.cover_url AS al_cover_url, al.dominant_color AS al_dominant_color,
-        al.secondary_color AS al_secondary_color, al.genre AS al_genre, al.label AS al_label, al.upc AS al_upc,
-        ar.id AS ar_id, ar.slug AS ar_slug, ar.name AS ar_name, ar.bio AS ar_bio,
-        ar.country AS ar_country, ar.image_url AS ar_image_url,
-        ar.genres_json AS ar_genres_json, ar.monthly_listeners AS ar_monthly_listeners
-      FROM tracks t
-      INNER JOIN albums al ON t.album_id = al.id
-      INNER JOIN artists ar ON t.artist_id = ar.id
-      ORDER BY al.id ASC, t.track_number ASC
-    `)
+    .prepare(`${TRACK_SELECT_SQL} ORDER BY al.id ASC, t.track_number ASC`)
     .all() as Array<Record<string, unknown>>;
 
-  const mapped: CatalogTrackDTO[] = rows.map((r) => {
-    const providers = JSON.parse(String(r.t_source_providers_json)) as SourceProviderRef[];
-    const isrcStr = String(r.t_isrc);
-    const ytRef = providers.find((p) => p.provider === 'ytmusic' && p.externalId);
-    const ytVideoId = ytRef?.externalId || (isrcStr.startsWith('YT:') ? isrcStr.slice(3) : undefined);
-
-    return {
-      id: Number(r.t_id),
-      isrc: isrcStr,
-      trackNumber: Number(r.t_track_number),
-      title: String(r.t_title),
-      durationSec: Number(r.t_duration_sec),
-      lufsIntegrated: Number(r.t_lufs_integrated),
-      truePeakDb: Number(r.t_true_peak_db),
-      bpm: Number(r.t_bpm),
-      musicalKey: String(r.t_musical_key),
-      sampleRateHz: Number(r.t_sample_rate_hz),
-      bitDepth: Number(r.t_bit_depth),
-      explicit: Boolean(r.t_explicit),
-      sourceProviders: providers,
-      audioParams: JSON.parse(String(r.t_audio_params_json)) as AudioSynthesisParams,
-      youtubeVideoId: ytVideoId,
-      youtubeChannelTitle: ytVideoId ? String(r.al_title) : undefined,
-      album: {
-        id: Number(r.al_id),
-        slug: String(r.al_slug),
-        title: String(r.al_title),
-        releaseYear: Number(r.al_release_year),
-        coverUrl: String(r.al_cover_url),
-        dominantColor: String(r.al_dominant_color),
-        secondaryColor: String(r.al_secondary_color),
-        genre: String(r.al_genre),
-        label: String(r.al_label),
-        upc: String(r.al_upc),
-      },
-      artist: {
-        id: Number(r.ar_id),
-        slug: String(r.ar_slug),
-        name: String(r.ar_name),
-        bio: String(r.ar_bio),
-        country: String(r.ar_country),
-        imageUrl: String(r.ar_image_url),
-        genres: JSON.parse(String(r.ar_genres_json)) as string[],
-        monthlyListeners: Number(r.ar_monthly_listeners),
-      },
-    };
-  });
+  const mapped: CatalogTrackDTO[] = rows.map(mapSqliteTrackRow);
 
   if (!query || !query.trim()) return mapped;
   const q = query.trim().toLowerCase();
@@ -534,6 +546,13 @@ export function sqliteSaveUserPreferences(
     .get(uid);
 }
 
+function sanitizePlaylistCover(rawCover: string, tracks: CatalogTrackDTO[]): string {
+  const firstTrackCover = tracks[0]?.album.coverUrl?.trim() || '';
+  if (firstTrackCover) return firstTrackCover;
+  if (!rawCover || rawCover.includes('album_nocturne_amber')) return '';
+  return rawCover;
+}
+
 export function sqliteGetUserPlaylists(uid: string) {
   const db = getSqliteDb();
   const userPlaylists = db
@@ -560,14 +579,20 @@ export function sqliteGetUserPlaylists(uid: string) {
     return [];
   }
 
-  const selectItems = db.prepare(
-    'SELECT track_id AS trackId FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC'
-  );
+  const selectHydratedItems = db.prepare(`
+    ${TRACK_SELECT_SQL.replace('FROM tracks t', 'FROM playlist_tracks pt INNER JOIN tracks t ON pt.track_id = t.id')}
+    WHERE pt.playlist_id = ?
+    ORDER BY pt.position ASC, pt.id ASC
+  `);
+
   return userPlaylists.map((pl) => {
-    const items = selectItems.all(pl.id) as Array<{ trackId: number }>;
+    const rows = selectHydratedItems.all(pl.id) as Array<Record<string, unknown>>;
+    const tracks = rows.map(mapSqliteTrackRow);
     return {
       ...pl,
-      trackIds: items.map((i) => Number(i.trackId)),
+      coverUrl: sanitizePlaylistCover(pl.coverUrl, tracks),
+      trackIds: tracks.map((t) => t.id),
+      tracks,
     };
   });
 }
@@ -671,6 +696,25 @@ export function sqliteUpsertYouTubeTrack(params: {
   return Number(info.lastInsertRowid);
 }
 
+function syncPlaylistCoverFromFirstTrack(db: DatabaseSync, playlistId: number) {
+  const row = db
+    .prepare(`
+      SELECT al.cover_url AS coverUrl
+      FROM playlist_tracks pt
+      INNER JOIN tracks t ON pt.track_id = t.id
+      INNER JOIN albums al ON t.album_id = al.id
+      WHERE pt.playlist_id = ?
+      ORDER BY pt.position ASC, pt.id ASC
+      LIMIT 1
+    `)
+    .get(playlistId) as { coverUrl?: string } | undefined;
+
+  const nextCover = row?.coverUrl?.trim() || '';
+  db.prepare(
+    "UPDATE playlists SET cover_url = ?, updated_at = datetime('now') WHERE id = ?"
+  ).run(nextCover, playlistId);
+}
+
 export function sqliteCreatePlaylistRecord(params: {
   uid: string;
   title: string;
@@ -681,6 +725,10 @@ export function sqliteCreatePlaylistRecord(params: {
   trackIds: number[];
 }) {
   const db = getSqliteDb();
+  const initialCover =
+    params.coverUrl && !params.coverUrl.includes('album_nocturne_amber')
+      ? params.coverUrl
+      : '';
   const info = db
     .prepare(`
       INSERT INTO playlists (user_uid, title, description, source_service, external_id, cover_url)
@@ -692,47 +740,194 @@ export function sqliteCreatePlaylistRecord(params: {
       params.description,
       params.sourceService,
       params.externalId ?? null,
-      params.coverUrl
+      initialCover
     );
   const playlistId = Number(info.lastInsertRowid);
   const insertItem = db.prepare(
     'INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)'
   );
   params.trackIds.forEach((tid, idx) => insertItem.run(playlistId, tid, idx));
+  if (params.trackIds.length > 0) {
+    syncPlaylistCoverFromFirstTrack(db, playlistId);
+  }
 
-  const created = db
-    .prepare(`
-      SELECT id, user_uid AS userUid, title, description, source_service AS sourceService,
-             external_id AS externalId, cover_url AS coverUrl, created_at AS createdAt, updated_at AS updatedAt
-      FROM playlists WHERE id = ?
-    `)
-    .get(playlistId) as {
-    id: number;
-    userUid: string;
-    title: string;
-    description: string;
-    sourceService: string;
-    externalId: string | null;
-    coverUrl: string;
-    createdAt: string;
-    updatedAt: string;
-  };
-
-  return {
-    ...created,
-    trackIds: params.trackIds,
-  };
+  return sqliteGetUserPlaylists(params.uid).find((p) => p.id === playlistId)!;
 }
 
-export function sqliteAddTrackToPlaylistRecord(playlistId: number, trackId: number) {
+export function sqliteAddTrackToPlaylistRecord(
+  playlistId: number,
+  trackId: number,
+  uid?: string
+) {
   const db = getSqliteDb();
+  const pl = db
+    .prepare('SELECT id, user_uid AS userUid FROM playlists WHERE id = ? LIMIT 1')
+    .get(playlistId) as { id: number; userUid: string } | undefined;
+  if (!pl) {
+    throw new Error('Playlist not found.');
+  }
+  if (uid && pl.userUid !== uid) {
+    throw new Error('You do not have permission to modify this playlist.');
+  }
+
   const existing = db
-    .prepare('SELECT track_id AS trackId FROM playlist_tracks WHERE playlist_id = ?')
+    .prepare('SELECT track_id AS trackId FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC')
     .all(playlistId) as Array<{ trackId: number }>;
   if (existing.some((e) => Number(e.trackId) === trackId)) return;
   db.prepare(
     'INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)'
   ).run(playlistId, trackId, existing.length);
+  syncPlaylistCoverFromFirstTrack(db, playlistId);
+}
+
+export function sqliteUpdatePlaylistRecord(
+  uid: string,
+  playlistId: number,
+  patch: { title?: string; description?: string; trackIds?: number[] }
+) {
+  const db = getSqliteDb();
+  const pl = db
+    .prepare('SELECT id, user_uid AS userUid FROM playlists WHERE id = ? LIMIT 1')
+    .get(playlistId) as { id: number; userUid: string } | undefined;
+  if (!pl) {
+    throw new Error('Playlist not found.');
+  }
+  if (pl.userUid !== uid) {
+    throw new Error('You do not have permission to edit this playlist.');
+  }
+
+  if (typeof patch.title === 'string' && patch.title.trim()) {
+    db.prepare(
+      "UPDATE playlists SET title = ?, updated_at = datetime('now') WHERE id = ? AND user_uid = ?"
+    ).run(patch.title.trim(), playlistId, uid);
+  }
+  if (typeof patch.description === 'string') {
+    db.prepare(
+      "UPDATE playlists SET description = ?, updated_at = datetime('now') WHERE id = ? AND user_uid = ?"
+    ).run(patch.description.trim(), playlistId, uid);
+  }
+
+  if (Array.isArray(patch.trackIds)) {
+    const validIds = patch.trackIds
+      .map(Number)
+      .filter((n, idx, arr) => Number.isFinite(n) && n > 0 && arr.indexOf(n) === idx);
+    db.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ?').run(playlistId);
+    const insertStmt = db.prepare(
+      'INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)'
+    );
+    validIds.forEach((tid, idx) => insertStmt.run(playlistId, tid, idx));
+    syncPlaylistCoverFromFirstTrack(db, playlistId);
+  }
+
+  return sqliteGetUserPlaylists(uid).find((p) => p.id === playlistId) ?? null;
+}
+
+export function sqliteDeletePlaylistRecord(uid: string, playlistId: number): boolean {
+  const db = getSqliteDb();
+  const res = db
+    .prepare('DELETE FROM playlists WHERE id = ? AND user_uid = ?')
+    .run(playlistId, uid);
+  return Number(res.changes) > 0;
+}
+
+export function sqliteRemoveTrackFromPlaylistRecord(
+  uid: string,
+  playlistId: number,
+  trackId: number
+) {
+  const db = getSqliteDb();
+  const pl = db
+    .prepare('SELECT id, user_uid AS userUid FROM playlists WHERE id = ? LIMIT 1')
+    .get(playlistId) as { id: number; userUid: string } | undefined;
+  if (!pl) {
+    throw new Error('Playlist not found.');
+  }
+  if (pl.userUid !== uid) {
+    throw new Error('You do not have permission to edit this playlist.');
+  }
+
+  db.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?').run(
+    playlistId,
+    trackId
+  );
+
+  const remaining = db
+    .prepare('SELECT id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, id ASC')
+    .all(playlistId) as Array<{ id: number }>;
+  const updatePos = db.prepare('UPDATE playlist_tracks SET position = ? WHERE id = ?');
+  remaining.forEach((row, idx) => updatePos.run(idx, row.id));
+
+  syncPlaylistCoverFromFirstTrack(db, playlistId);
+  return sqliteGetUserPlaylists(uid).find((p) => p.id === playlistId) ?? null;
+}
+
+export function sqliteGetLikedTracks(uid: string): {
+  trackIds: number[];
+  tracks: CatalogTrackDTO[];
+} {
+  const db = getSqliteDb();
+  const rows = db
+    .prepare(`
+      ${TRACK_SELECT_SQL.replace('FROM tracks t', 'FROM liked_songs ls INNER JOIN tracks t ON ls.track_id = t.id')}
+      WHERE ls.user_uid = ?
+      ORDER BY ls.id DESC
+    `)
+    .all(uid) as Array<Record<string, unknown>>;
+
+  const tracks = rows.map(mapSqliteTrackRow);
+  return {
+    trackIds: tracks.map((t) => t.id),
+    tracks,
+  };
+}
+
+export function sqliteLikeTrack(uid: string, trackId: number): boolean {
+  const db = getSqliteDb();
+  const exists = db.prepare('SELECT id FROM tracks WHERE id = ? LIMIT 1').get(trackId);
+  if (!exists) return false;
+  db.prepare('INSERT OR IGNORE INTO liked_songs (user_uid, track_id) VALUES (?, ?)').run(
+    uid,
+    trackId
+  );
+  return true;
+}
+
+export function sqliteUnlikeTrack(uid: string, trackId: number): boolean {
+  const db = getSqliteDb();
+  const res = db
+    .prepare('DELETE FROM liked_songs WHERE user_uid = ? AND track_id = ?')
+    .run(uid, trackId);
+  return Number(res.changes) > 0;
+}
+
+export function sqliteClaimGuestData(guestUid: string, userUid: string): void {
+  if (!guestUid || !userUid || guestUid === userUid || !guestUid.startsWith('guest_')) {
+    return;
+  }
+  const db = getSqliteDb();
+  db.prepare('UPDATE playlists SET user_uid = ? WHERE user_uid = ?').run(userUid, guestUid);
+  db.prepare(
+    'INSERT OR IGNORE INTO liked_songs (user_uid, track_id, created_at) SELECT ?, track_id, created_at FROM liked_songs WHERE user_uid = ?'
+  ).run(userUid, guestUid);
+  db.prepare('DELETE FROM liked_songs WHERE user_uid = ?').run(guestUid);
+  db.prepare('UPDATE play_history SET user_uid = ? WHERE user_uid = ?').run(userUid, guestUid);
+  db.prepare('UPDATE sync_jobs SET user_uid = ? WHERE user_uid = ?').run(userUid, guestUid);
+  db.prepare('UPDATE uploaded_tracks SET user_uid = ? WHERE user_uid = ?').run(userUid, guestUid);
+
+  const guestPrefsRow = db
+    .prepare('SELECT preferences_json FROM local_users WHERE uid = ? LIMIT 1')
+    .get(guestUid) as { preferences_json?: string } | undefined;
+  if (guestPrefsRow?.preferences_json && guestPrefsRow.preferences_json !== '{}') {
+    const userPrefsRow = db
+      .prepare('SELECT preferences_json FROM local_users WHERE uid = ? LIMIT 1')
+      .get(userUid) as { preferences_json?: string } | undefined;
+    if (!userPrefsRow?.preferences_json || userPrefsRow.preferences_json === '{}') {
+      db.prepare(
+        "UPDATE local_users SET preferences_json = ?, updated_at = datetime('now') WHERE uid = ?"
+      ).run(guestPrefsRow.preferences_json, userUid);
+    }
+    db.prepare('DELETE FROM local_users WHERE uid = ?').run(guestUid);
+  }
 }
 
 export function sqliteRecordPlayEvent(params: {
@@ -974,6 +1169,7 @@ export function sqliteGetDatabaseInfo() {
       'lyrics',
       'playlists',
       'playlist_tracks',
+      'liked_songs',
       'play_history',
       'sync_jobs',
       'uploaded_tracks',

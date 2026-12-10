@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Compass,
   Disc,
+  Heart,
   ListMusic,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,7 +19,9 @@ import type { PlaylistDTO } from './DiscoverView';
 interface SidebarProps {
   playlists: PlaylistDTO[];
   selectedPlaylistId: number | null;
+  selectedLikedSongs: boolean;
   onSelectPlaylist: (id: number | null) => void;
+  onSelectLikedSongs: () => void;
   onRefreshPlaylists: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -29,7 +32,9 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   playlists,
   selectedPlaylistId,
+  selectedLikedSongs,
   onSelectPlaylist,
+  onSelectLikedSongs,
   onRefreshPlaylists,
   collapsed,
   onToggleCollapse,
@@ -38,6 +43,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const dispatch = useAppDispatch();
   const activeView = useAppSelector((s) => s.player.activeView);
+  const likedCount = useAppSelector((s) => s.player.likedTrackIds.length);
   const [newPlaylistTitle, setNewPlaylistTitle] = useState('');
   const [playlistFeedback, setPlaylistFeedback] = useState<string | null>(null);
 
@@ -176,7 +182,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-xs font-medium transition-colors ${
               isCollapsed ? 'justify-center px-0' : 'justify-start'
             } ${
-              activeView === 'discover' && selectedPlaylistId === null
+              activeView === 'discover' && selectedPlaylistId === null && !selectedLikedSongs
                 ? 'bg-white/12 text-white'
                 : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
             }`}
@@ -217,26 +223,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <button
               type="button"
               onClick={() => handleSelectPlaylist(null)}
               aria-label="Top Charts"
               title="Top Charts"
-              className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2 text-xs font-medium transition-colors ${
+              className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-xs font-medium transition-colors ${
                 isCollapsed ? 'justify-center px-0' : 'justify-start'
               } ${
-                selectedPlaylistId === null && activeView === 'discover'
+                selectedPlaylistId === null && !selectedLikedSongs && activeView === 'discover'
                   ? 'bg-white/10 text-white'
                   : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
               }`}
             >
-              <Disc className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] text-white/80">
+                <Disc className="h-4 w-4" aria-hidden="true" />
+              </span>
               {!isCollapsed && <span className="truncate">Charts</span>}
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                onSelectLikedSongs();
+                dispatch(navigateView('discover'));
+                onCloseMobile();
+              }}
+              aria-label="Liked Songs"
+              title="Liked Songs"
+              className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-xs font-medium transition-colors ${
+                isCollapsed ? 'justify-center px-0' : 'justify-between'
+              } ${
+                selectedLikedSongs && activeView === 'discover'
+                  ? 'bg-white/12 text-white'
+                  : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-3">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-rose-500/70 to-amber-500/60 text-white">
+                  <Heart className="h-4 w-4 fill-current" aria-hidden="true" />
+                </span>
+                {!isCollapsed && <span className="truncate">Liked Songs</span>}
+              </span>
+              {!isCollapsed && (
+                <span className="text-[11px] font-mono-tabular text-white/45 shrink-0">
+                  {likedCount}
+                </span>
+              )}
+            </button>
+
             {playlists.map((pl) => {
-              const active = selectedPlaylistId === pl.id;
+              const active = selectedPlaylistId === pl.id && !selectedLikedSongs;
+              const cover = pl.tracks?.[0]?.album.coverUrl || pl.coverUrl || '';
               return (
                 <button
                   key={pl.id}
@@ -244,25 +283,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onClick={() => handleSelectPlaylist(active ? null : pl.id)}
                   aria-label={`Playlist ${pl.title}`}
                   title={pl.title}
-                  className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2 text-xs transition-colors ${
+                  className={`flex w-full items-center gap-3 rounded-2xl px-3 py-1.5 text-xs transition-colors ${
                     isCollapsed ? 'justify-center px-0' : 'justify-between'
                   } ${
                     active
                       ? 'bg-white/12 text-white'
-                      : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
+                      : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-3">
-                    <ListMusic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {cover ? (
+                      <img
+                        src={cover}
+                        alt={pl.title}
+                        referrerPolicy="no-referrer"
+                        className="h-9 w-9 shrink-0 rounded-lg object-cover bg-white/10"
+                      />
+                    ) : (
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] text-white/60">
+                        <ListMusic className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                    )}
                     {!isCollapsed && (
-                      <span className="truncate font-medium">{pl.title}</span>
+                      <span className="min-w-0 text-left">
+                        <span className="block truncate font-medium text-white">
+                          {pl.title}
+                        </span>
+                        <span className="block truncate text-[10px] text-white/45">
+                          {pl.trackIds.length} {pl.trackIds.length === 1 ? 'song' : 'songs'}
+                        </span>
+                      </span>
                     )}
                   </span>
-                  {!isCollapsed && (
-                    <span className="text-[11px] font-mono-tabular text-white/45 shrink-0">
-                      {pl.trackIds.length}
-                    </span>
-                  )}
                 </button>
               );
             })}

@@ -14,7 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { formatTimecode } from '../core/audioMath';
+import { WaveformTimeline } from './WaveformTimeline';
 import {
   cycleRepeatMode,
   navigateView,
@@ -36,36 +36,19 @@ interface PersistentPlayerBarProps {
   onToggleOffline: (trackId: number) => void;
 }
 
-// Isolated time-tick subscriber so 300ms playback ticks never re-render the full player capsule
+// Isolated time-tick subscriber via compact clickable waveform timeline
 const MiniProgressScrubber: React.FC<{
+  seedKey: string;
   fallbackDurationSec: number;
   onSeek: (sec: number) => void;
-}> = ({ fallbackDurationSec, onSeek }) => {
-  const currentTimeSec = useAppSelector((s) => s.player.currentTimeSec);
-  const durationSec = useAppSelector((s) => s.player.durationSec);
-  const effectiveDur = durationSec || fallbackDurationSec;
-
-  return (
-    <div className="hidden sm:flex w-full items-center gap-2">
-      <span className="w-9 text-right text-[11px] font-mono-tabular text-white/55">
-        {formatTimecode(currentTimeSec)}
-      </span>
-      <input
-        type="range"
-        aria-label="Seek position"
-        min={0}
-        max={effectiveDur}
-        step={0.5}
-        value={Math.min(currentTimeSec, effectiveDur)}
-        onChange={(e) => onSeek(Number(e.target.value))}
-        className="gors-slider w-full"
-      />
-      <span className="w-9 text-[11px] font-mono-tabular text-white/55">
-        {formatTimecode(effectiveDur)}
-      </span>
-    </div>
-  );
-};
+}> = ({ seedKey, fallbackDurationSec, onSeek }) => (
+  <WaveformTimeline
+    seedKey={seedKey}
+    fallbackDurationSec={fallbackDurationSec}
+    onSeek={onSeek}
+    variant="compact"
+  />
+);
 
 export const PersistentPlayerBar: React.FC<PersistentPlayerBarProps> = ({
   currentTrack,
@@ -221,6 +204,7 @@ export const PersistentPlayerBar: React.FC<PersistentPlayerBarProps> = ({
           </div>
 
           <MiniProgressScrubber
+            seedKey={currentTrack.youtubeVideoId || currentTrack.isrc || currentTrack.title}
             fallbackDurationSec={currentTrack.durationSec}
             onSeek={onSeek}
           />

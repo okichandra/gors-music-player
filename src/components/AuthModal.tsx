@@ -30,6 +30,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    setMode('signin');
+    setPassword('');
+    setConfirmPassword('');
     setError(null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();

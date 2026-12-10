@@ -23,6 +23,7 @@ import {
   EQ_PRESETS,
   formatTimecode,
 } from '../core/audioMath';
+import { WaveformTimeline } from './WaveformTimeline';
 import {
   BACKGROUND_STYLE_NAMES,
   PLAYER_STYLE_NAMES,
@@ -62,36 +63,19 @@ interface StandalonePlayerViewProps {
   onToggleOffline: (trackId: number) => void;
 }
 
-// Isolated time-tick subscriber so 300ms playback ticks never re-render the full player deck
+// Isolated time-tick subscriber via dynamic clickable WaveformTimeline
 const DeckProgressScrubber: React.FC<{
+  seedKey: string;
   fallbackDurationSec: number;
   onSeek: (sec: number) => void;
-}> = ({ fallbackDurationSec, onSeek }) => {
-  const currentTimeSec = useAppSelector((s) => s.player.currentTimeSec);
-  const durationSec = useAppSelector((s) => s.player.durationSec);
-  const effectiveDur = durationSec || fallbackDurationSec;
-
-  return (
-    <div className="flex items-center gap-3">
-      <span className="w-10 text-right text-xs font-mono-tabular text-white/55">
-        {formatTimecode(currentTimeSec)}
-      </span>
-      <input
-        type="range"
-        aria-label="Seek position"
-        min={0}
-        max={effectiveDur}
-        step={0.25}
-        value={Math.min(currentTimeSec, effectiveDur)}
-        onChange={(e) => onSeek(Number(e.target.value))}
-        className="gors-slider w-full"
-      />
-      <span className="w-10 text-xs font-mono-tabular text-white/55">
-        {formatTimecode(effectiveDur)}
-      </span>
-    </div>
-  );
-};
+}> = ({ seedKey, fallbackDurationSec, onSeek }) => (
+  <WaveformTimeline
+    seedKey={seedKey}
+    fallbackDurationSec={fallbackDurationSec}
+    onSeek={onSeek}
+    variant="full"
+  />
+);
 
 export const StandalonePlayerView: React.FC<StandalonePlayerViewProps> = ({
   currentTrack,
@@ -261,6 +245,7 @@ export const StandalonePlayerView: React.FC<StandalonePlayerViewProps> = ({
   const renderTransport = (compact = false) => (
     <div className={compact ? 'space-y-3' : 'space-y-5'}>
       <DeckProgressScrubber
+        seedKey={currentTrack.youtubeVideoId || currentTrack.isrc || currentTrack.title}
         fallbackDurationSec={currentTrack.durationSec}
         onSeek={onSeek}
       />
@@ -489,12 +474,16 @@ export const StandalonePlayerView: React.FC<StandalonePlayerViewProps> = ({
         {playerStyle === 1 && (
           <div className="grid grid-cols-1 gap-8 md:grid-cols-12 items-center">
             <div className="md:col-span-5">
-              <img
-                src={currentTrack.album.coverUrl}
-                alt={currentTrack.title}
-                referrerPolicy="no-referrer"
-                className="aspect-square w-full max-w-sm mx-auto rounded-3xl object-cover shadow-2xl"
-              />
+              <div className="aspect-square w-full max-w-sm mx-auto overflow-hidden rounded-3xl shadow-2xl bg-white/[0.04]">
+                <img
+                  src={currentTrack.album.coverUrl}
+                  alt={currentTrack.title}
+                  referrerPolicy="no-referrer"
+                  className={`h-full w-full object-cover ${
+                    currentTrack.album.coverUrl.includes('ytimg.com') ? 'scale-[1.34]' : ''
+                  }`}
+                />
+              </div>
             </div>
             <div className="md:col-span-7 space-y-6">
               {renderTrackMeta(false)}

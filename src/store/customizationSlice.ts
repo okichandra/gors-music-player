@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import type { LyricSyncMode } from '../core/audioMath';
 import { DEFAULT_PROVIDER_PRIORITY, type ProviderId } from '../core/isrcResolver';
 
 export type PlayerStyleId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
@@ -44,6 +45,7 @@ export interface CustomizationState {
   hideVideoPlayer: boolean;
   youtubeAudioQuality: 'bestaudio' | 'balanced' | 'datasaver';
   lyricsMovingBlur: boolean;
+  lyricsSyncMode: LyricSyncMode;
 }
 
 const initialState: CustomizationState = {
@@ -63,6 +65,7 @@ const initialState: CustomizationState = {
   hideVideoPlayer: true,
   youtubeAudioQuality: 'bestaudio',
   lyricsMovingBlur: true,
+  lyricsSyncMode: 'auto',
 };
 
 const customizationSlice = createSlice({
@@ -114,6 +117,9 @@ const customizationSlice = createSlice({
     setLyricsMovingBlur(state, action: PayloadAction<boolean>) {
       state.lyricsMovingBlur = action.payload;
     },
+    setLyricsSyncMode(state, action: PayloadAction<LyricSyncMode>) {
+      state.lyricsSyncMode = action.payload;
+    },
     moveProviderUp(state, action: PayloadAction<ProviderId>) {
       const idx = state.providerPriority.indexOf(action.payload);
       if (idx > 0) {
@@ -152,6 +158,7 @@ export const {
   setHideVideoPlayer,
   setYoutubeAudioQuality,
   setLyricsMovingBlur,
+  setLyricsSyncMode,
   moveProviderUp,
   toggleSimulatedBlockedProvider,
   hydrateCustomization,

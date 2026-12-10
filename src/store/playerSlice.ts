@@ -101,6 +101,8 @@ export interface PlayerState {
   selectedAlbumSlug: string | null;
   selectedYouTubeArtist: SelectedYouTubeArtist | null;
   selectedYouTubeAlbum: SelectedYouTubeAlbum | null;
+  likedTrackIds: number[];
+  likedTracks: TrackDTO[];
 }
 
 const initialState: PlayerState = {
@@ -135,6 +137,8 @@ const initialState: PlayerState = {
   selectedAlbumSlug: null,
   selectedYouTubeArtist: null,
   selectedYouTubeAlbum: null,
+  likedTrackIds: [],
+  likedTracks: [],
 };
 
 const playerSlice = createSlice({
@@ -285,6 +289,58 @@ const playerSlice = createSlice({
       state.selectedAlbumSlug = null;
       state.activeView = 'album';
     },
+    enqueueTrack(state, action: PayloadAction<TrackDTO>) {
+      const tr = action.payload;
+      const idx = state.catalog.findIndex((t) => t.id === tr.id);
+      if (idx >= 0) {
+        state.catalog[idx] = tr;
+      } else {
+        state.catalog.push(tr);
+      }
+      if (!state.queue.includes(tr.id)) {
+        const curIdx = state.currentTrackId ? state.queue.indexOf(state.currentTrackId) : -1;
+        if (curIdx >= 0) {
+          state.queue.splice(curIdx + 1, 0, tr.id);
+        } else {
+          state.queue.push(tr.id);
+        }
+      }
+    },
+    setLikedSongs(
+      state,
+      action: PayloadAction<{ trackIds: number[]; tracks: TrackDTO[] }>
+    ) {
+      state.likedTrackIds = action.payload.trackIds;
+      state.likedTracks = action.payload.tracks;
+      for (const tr of action.payload.tracks) {
+        if (!state.catalog.some((c) => c.id === tr.id)) {
+          state.catalog.push(tr);
+        }
+      }
+    },
+    hydrateAudioSettings(
+      state,
+      action: PayloadAction<
+        Partial<
+          Pick<
+            PlayerState,
+            | 'volume'
+            | 'eqBandsDb'
+            | 'eqPreset'
+            | 'r128Enabled'
+            | 'targetLufs'
+            | 'speed'
+            | 'pitchSemitones'
+            | 'preservePitch'
+            | 'crossfadeSec'
+            | 'spatialWidth'
+            | 'streamMode'
+          >
+        >
+      >
+    ) {
+      return { ...state, ...action.payload };
+    },
   },
 });
 
@@ -321,6 +377,9 @@ export const {
   openAlbumView,
   openYouTubeArtist,
   openYouTubeAlbum,
+  enqueueTrack,
+  setLikedSongs,
+  hydrateAudioSettings,
 } = playerSlice.actions;
 
 export default playerSlice.reducer;

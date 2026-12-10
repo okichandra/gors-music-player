@@ -4,10 +4,12 @@ import {
   computeLyricCharState,
   computeLyricLineState,
   getLyricLineVisualParams,
+  shouldUseLineByLineSync,
   type LyricLine,
+  type LyricSyncMode,
 } from '../core/audioMath';
 import { gorsFetch } from '../lib/apiClient';
-import { setLyricsMovingBlur } from '../store/customizationSlice';
+import { setLyricsMovingBlur, setLyricsSyncMode } from '../store/customizationSlice';
 import type { TrackDTO } from '../store/playerSlice';
 import { useAppDispatch, useAppSelector } from '../store/store';
 
@@ -25,10 +27,17 @@ const LANGUAGES = [
   { code: 'ko', label: 'Korean' },
 ];
 
+const SYNC_MODES: Array<{ value: LyricSyncMode; label: string }> = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'line', label: 'Line' },
+  { value: 'char', label: 'Chars' },
+];
+
 export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) => {
   const dispatch = useAppDispatch();
   const currentTimeSec = useAppSelector((s) => s.player.currentTimeSec);
   const lyricsMovingBlur = useAppSelector((s) => s.customization.lyricsMovingBlur);
+  const lyricsSyncMode = useAppSelector((s) => s.customization.lyricsSyncMode);
 
   const [lines, setLines] = useState<LyricLine[]>([]);
   const [loading, setLoading] = useState(false);
@@ -87,6 +96,12 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
     currentTrack?.durationSec ?? 0
   );
 
+  const useLineByLine = shouldUseLineByLineSync({
+    lines,
+    bpm: currentTrack?.bpm,
+    explicitMode: lyricsSyncMode,
+  });
+
   useEffect(() => {
     if (activeIndex >= 0 && activeLineRef.current) {
       activeLineRef.current.scrollIntoView({
@@ -130,7 +145,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
   }
 
   return (
-    <div className="mx-auto max-w-4xl space-y-8 pb-16">
+    <div className="mx-auto max-w-4xl space-y-8 pb-36">
       {/* Transparent Header with Floating Pill Controls */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div className="flex items-center gap-4 min-w-0">
@@ -155,6 +170,28 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            role="group"
+            aria-label="Lyrics sync mode"
+            className="glass-pill inline-flex h-9 items-center rounded-full p-1"
+          >
+            {SYNC_MODES.map((m) => (
+              <button
+                key={m.value}
+                type="button"
+                onClick={() => dispatch(setLyricsSyncMode(m.value))}
+                aria-pressed={lyricsSyncMode === m.value}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  lyricsSyncMode === m.value
+                    ? 'bg-white/20 text-white'
+                    : 'text-white/55 hover:text-white'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             onClick={() => dispatch(setLyricsMovingBlur(!lyricsMovingBlur))}
@@ -203,6 +240,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
       ) : (
         <div
           data-testid="lyrics-moving-blur-list"
+          data-sync-mode={useLineByLine ? 'line' : 'char'}
           className="px-1 py-4 sm:px-4 space-y-4"
         >
           {lines.map((line, index) => {
@@ -214,7 +252,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
             const translated =
               targetLang !== 'original' ? line.translations?.[targetLang] : undefined;
             const { wordGroups, activeCharIndex } =
-              isActive && !line.isInstrumental
+              isActive && !line.isInstrumental && !useLineByLine
                 ? computeLyricCharState(line.text, lineProgress)
                 : { wordGroups: [], activeCharIndex: -1 };
 
@@ -256,10 +294,17 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                         />
                       ))}
                     </div>
+                  ) : isActive && useLineByLine ? (
+                    <p
+                      data-testid="active-lyric-line"
+                      className="font-display text-xl sm:text-2xl font-semibold leading-snug tracking-tight text-white transition-colors duration-300"
+                    >
+                      {line.text}
+                    </p>
                   ) : isActive ? (
                     <p
                       data-testid="active-lyric-line"
-                      className="font-display text-2xl sm:text-4xl font-bold leading-snug tracking-tight"
+                      className="font-display text-xl sm:text-2xl font-semibold leading-snug tracking-tight"
                     >
                       {wordGroups.map((group, wordIdx) => (
                         <span
@@ -296,7 +341,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                       ))}
                     </p>
                   ) : (
-                    <p className="font-display text-xl sm:text-2xl font-medium leading-snug text-white/80">
+                    <p className="font-display text-xl sm:text-2xl font-medium leading-snug text-white/55">
                       {line.text}
                     </p>
                   )}
@@ -304,7 +349,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                   {translated && !line.isInstrumental && (
                     <p
                       className={`text-sm ${
-                        isActive ? 'text-white/90 font-medium' : 'text-white/50'
+                        isActive ? 'text-white/95 font-medium' : 'text-white/45'
                       }`}
                     >
                       {translated}

@@ -9,19 +9,26 @@ import { GoogleGenAI } from '@google/genai';
 
 import {
   addTrackToPlaylistRecord,
+  claimGuestData,
   createPlaylistRecord,
   createSyncJob,
   createUploadedTrackRecord,
+  deletePlaylistRecord,
   getCatalogTracks,
+  getLikedTracks,
   getListeningStats,
   getLyricsForTrack,
   getTrackById,
   getUploadedTracks,
   getUserPlaylists,
   getUserPreferences,
+  likeTrack,
   recordPlayEvent,
+  removeTrackFromPlaylistRecord,
   saveLyricTranslations,
   saveUserPreferences,
+  unlikeTrack,
+  updatePlaylistRecord,
   updateSyncJobStatus,
   upsertUserRecord,
   type CatalogTrackDTO,
@@ -54,6 +61,7 @@ import {
 } from './src/db/localSqlite.ts';
 import {
   fetchYouTubeCollectionTracks,
+  fetchYouTubeCountryTop,
   fetchYouTubeDiscoverTracks,
   searchYouTubeDataApi,
 } from './src/server/youtubeDataApi.ts';
@@ -158,7 +166,7 @@ app.use((req, res, next) => {
       'Access-Control-Allow-Headers',
       'Authorization, Content-Type, X-Gors-Session, X-Requested-With, Range'
     );
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   }
 
   if (req.method === 'OPTIONS') {
@@ -223,9 +231,17 @@ app.post('/api/auth/signup', (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const displayName =
     typeof req.body?.displayName === 'string' ? req.body.displayName : undefined;
+  const sessionHeader = req.headers['x-gors-session'];
+  const guestUid =
+    typeof sessionHeader === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(sessionHeader)
+      ? `guest_${sessionHeader}`
+      : '';
 
   try {
     const result = sqliteRegisterLocalUser({ email, password, displayName });
+    if (guestUid) {
+      claimGuestData(guestUid, result.user.uid);
+    }
     setSessionCookie(res, req, result.token, result.expiresAtMs);
     res.status(201).json({ user: result.user, token: result.token });
   } catch (error: unknown) {
@@ -245,9 +261,17 @@ app.post('/api/auth/signin', (req, res) => {
 
   const email = typeof req.body?.email === 'string' ? req.body.email : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const sessionHeader = req.headers['x-gors-session'];
+  const guestUid =
+    typeof sessionHeader === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(sessionHeader)
+      ? `guest_${sessionHeader}`
+      : '';
 
   try {
     const result = sqliteAuthenticateLocalUser({ email, password });
+    if (guestUid) {
+      claimGuestData(guestUid, result.user.uid);
+    }
     setSessionCookie(res, req, result.token, result.expiresAtMs);
     res.json({ user: result.user, token: result.token });
   } catch (error: unknown) {
@@ -802,9 +826,7 @@ app.post('/api/playlists', optionalAuth, async (req, res) => {
   try {
     const catalog = await getCatalogTracks();
     const firstCover =
-      catalog.find((t) => trackIds.includes(t.id))?.album.coverUrl ??
-      catalog[0]?.album.coverUrl ??
-      '/src/assets/images/album_nocturne_amber_1794838682251.jpg';
+      catalog.find((t) => trackIds.includes(t.id))?.album.coverUrl ?? '';
 
     const playlist = await createPlaylistRecord({
       uid: authReq.listenerUid,
@@ -822,7 +844,58 @@ app.post('/api/playlists', optionalAuth, async (req, res) => {
   }
 });
 
+app.patch('/api/playlists/:id', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
+  const playlistId = Number(req.params.id);
+  if (!Number.isFinite(playlistId)) {
+    return res.status(400).json({ error: 'Valid playlistId is required' });
+  }
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : undefined;
+  const description =
+    typeof req.body?.description === 'string' ? req.body.description.trim() : undefined;
+  const trackIds = Array.isArray(req.body?.trackIds)
+    ? req.body.trackIds.map(Number).filter(Number.isFinite)
+    : undefined;
+
+  if (title !== undefined && !title) {
+    return res.status(400).json({ error: 'Playlist title cannot be empty' });
+  }
+
+  try {
+    const playlist = await updatePlaylistRecord(authReq.listenerUid, playlistId, {
+      title,
+      description,
+      trackIds,
+    });
+    res.json({ playlist });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to update playlist';
+    const status = msg.includes('not found') ? 404 : msg.includes('permission') ? 403 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+app.delete('/api/playlists/:id', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
+  const playlistId = Number(req.params.id);
+  if (!Number.isFinite(playlistId)) {
+    return res.status(400).json({ error: 'Valid playlistId is required' });
+  }
+  try {
+    const deleted = await deletePlaylistRecord(authReq.listenerUid, playlistId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Playlist not found' });
+    }
+    res.json({ deleted: true });
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to delete playlist',
+    });
+  }
+});
+
 app.post('/api/playlists/:id/tracks', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
   const playlistId = Number(req.params.id);
   const trackId = Number(req.body?.trackId);
   if (!Number.isFinite(playlistId) || !Number.isFinite(trackId)) {
@@ -830,11 +903,83 @@ app.post('/api/playlists/:id/tracks', optionalAuth, async (req, res) => {
   }
 
   try {
-    await addTrackToPlaylistRecord(playlistId, trackId);
+    await addTrackToPlaylistRecord(playlistId, trackId, authReq.listenerUid);
     res.json({ added: true });
   } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to add track';
+    const status = msg.includes('not found') ? 404 : msg.includes('permission') ? 403 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+app.delete('/api/playlists/:id/tracks/:trackId', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
+  const playlistId = Number(req.params.id);
+  const trackId = Number(req.params.trackId);
+  if (!Number.isFinite(playlistId) || !Number.isFinite(trackId)) {
+    return res.status(400).json({ error: 'Valid playlistId and trackId required' });
+  }
+
+  try {
+    const playlist = await removeTrackFromPlaylistRecord(
+      authReq.listenerUid,
+      playlistId,
+      trackId
+    );
+    res.json({ removed: true, playlist });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Failed to remove track';
+    const status = msg.includes('not found') ? 404 : msg.includes('permission') ? 403 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+// Liked Songs
+app.get('/api/liked-songs', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
+  try {
+    const liked = await getLikedTracks(authReq.listenerUid);
+    res.json(liked);
+  } catch (error: unknown) {
     res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to add track',
+      error: error instanceof Error ? error.message : 'Failed to load liked songs',
+    });
+  }
+});
+
+app.post('/api/liked-songs', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
+  const trackId = Number(req.body?.trackId);
+  if (!Number.isFinite(trackId) || trackId <= 0) {
+    return res.status(400).json({ error: 'Valid trackId is required' });
+  }
+  try {
+    const ok = await likeTrack(authReq.listenerUid, trackId);
+    if (!ok) {
+      return res.status(404).json({ error: 'Track not found' });
+    }
+    const liked = await getLikedTracks(authReq.listenerUid);
+    res.status(201).json(liked);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to like song',
+    });
+  }
+});
+
+app.delete('/api/liked-songs/:trackId', optionalAuth, async (req, res) => {
+  const authReq = req as AuthRequest;
+  const trackId = Number(req.params.trackId);
+  if (!Number.isFinite(trackId) || trackId <= 0) {
+    return res.status(400).json({ error: 'Valid trackId is required' });
+  }
+  try {
+    await unlikeTrack(authReq.listenerUid, trackId);
+    const liked = await getLikedTracks(authReq.listenerUid);
+    res.json(liked);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to unlike song',
     });
   }
 });
@@ -893,6 +1038,29 @@ app.get('/api/youtube/collection', async (req, res) => {
   } catch (error: unknown) {
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Collection lookup failed',
+    });
+  }
+});
+
+// YouTube Data API Country Popular Artists & Top Songs for Interactive Song Map
+app.get('/api/youtube/country-top', async (req, res) => {
+  const limit = searchLimiter.consume(getClientKey(req));
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Song map rate limit exceeded' });
+  }
+
+  const countryCode = typeof req.query.countryCode === 'string' ? req.query.countryCode.trim() : 'US';
+  const countryName =
+    typeof req.query.countryName === 'string' ? req.query.countryName.trim() : 'United States';
+  const seedQuery = typeof req.query.seedQuery === 'string' ? req.query.seedQuery.trim() : '';
+
+  try {
+    const result = await fetchYouTubeCountryTop({ countryCode, countryName, seedQuery });
+    res.json(result);
+  } catch (error: unknown) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to load country charts',
     });
   }
 });
@@ -1038,9 +1206,7 @@ app.post('/api/import-playlist', optionalAuth, async (req, res) => {
     }
 
     const coverUrl =
-      catalog.find((t) => matchedIds.includes(t.id))?.album.coverUrl ??
-      catalog[0]?.album.coverUrl ??
-      '/src/assets/images/album_nordic_cobalt_1794838682411.jpg';
+      catalog.find((t) => matchedIds.includes(t.id))?.album.coverUrl ?? '';
 
     const playlist = await createPlaylistRecord({
       uid: authReq.listenerUid,

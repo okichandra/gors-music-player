@@ -184,13 +184,13 @@ export function getLyricLineVisualParams(
     };
   }
 
-  const opacity = distance === 1 ? 0.48 : distance === 2 ? 0.3 : 0.16;
+  const opacity = distance === 1 ? 0.56 : distance === 2 ? 0.38 : 0.26;
   const blurPx = blurEnabled
     ? distance === 1
-      ? 1.1
+      ? 0.9
       : distance === 2
-      ? 2.2
-      : 3.4
+      ? 1.7
+      : 2.4
     : 0;
 
   return {
@@ -271,4 +271,43 @@ export function computeLyricWordState(
   const p = clamp(lineProgress, 0, 0.9999);
   const activeWordIndex = Math.min(words.length - 1, Math.floor(p * words.length));
   return { words, activeWordIndex };
+}
+
+export type LyricSyncMode = 'auto' | 'line' | 'char';
+
+/**
+ * Determines whether lyrics should sync line-by-line (recommended for low-tempo songs
+ * or sparse vocal phrasing where sub-word character timing drifts) vs character-by-character.
+ */
+export function shouldUseLineByLineSync(params: {
+  lines: LyricLine[];
+  bpm?: number;
+  explicitMode?: LyricSyncMode;
+}): boolean {
+  if (params.explicitMode === 'line') return true;
+  if (params.explicitMode === 'char') return false;
+
+  if (typeof params.bpm === 'number' && params.bpm > 0 && params.bpm <= 88) {
+    return true;
+  }
+
+  const lines = params.lines;
+  if (lines.length < 2) return true;
+
+  const gaps: number[] = [];
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (lines[i].isInstrumental) continue;
+    const span = lines[i + 1].timeSec - lines[i].timeSec;
+    if (span > 0.3 && span < 30) {
+      gaps.push(span);
+    }
+  }
+  if (gaps.length === 0) return false;
+
+  gaps.sort((a, b) => a - b);
+  const mid = Math.floor(gaps.length / 2);
+  const medianGap =
+    gaps.length % 2 === 1 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
+
+  return medianGap >= 5.8;
 }

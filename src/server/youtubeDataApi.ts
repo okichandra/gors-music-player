@@ -790,3 +790,130 @@ export async function fetchYouTubeCollectionTracks(params: {
     };
   }
 }
+
+const ytCountryCache = new MemorySearchCache<YouTubeSearchResponse>(40, 10 * 60 * 1000);
+
+export async function fetchYouTubeCountryTop(params: {
+  countryCode: string;
+  countryName: string;
+  seedQuery?: string;
+}): Promise<YouTubeSearchResponse> {
+  const code = params.countryCode.trim().toUpperCase().slice(0, 2) || 'US';
+  const name = params.countryName.trim() || 'United States';
+  const cacheKey = `country:${code}:${name.toLowerCase()}`;
+  const cached = ytCountryCache.get(cacheKey);
+  if (cached) return { ...cached, cached: true };
+
+  const apiKey = isUsableApiKey(process.env.YOUTUBE_API_KEY);
+  const apiKeyConfigured = Boolean(apiKey);
+
+  if (!apiKeyConfigured) {
+    return {
+      query: name,
+      items: [],
+      artists: [],
+      suggestions: [],
+      source: 'youtube_data_api_v3',
+      apiKeyConfigured: false,
+      cached: false,
+      error: 'YOUTUBE_API_KEY is not configured on the server.',
+    };
+  }
+
+  try {
+    // Attempt regional YouTube Music chart first via regionCode
+    const videosUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+    videosUrl.searchParams.set('part', 'snippet,contentDetails,status');
+    videosUrl.searchParams.set('chart', 'mostPopular');
+    videosUrl.searchParams.set('videoCategoryId', '10');
+    videosUrl.searchParams.set('regionCode', code);
+    videosUrl.searchParams.set('maxResults', '10');
+    videosUrl.searchParams.set('key', apiKey);
+
+    let items: YouTubeSearchTrackItem[] = [];
+    const videosRes = await fetch(videosUrl.toString());
+    if (videosRes.ok) {
+      const videosJson = (await videosRes.json()) as {
+        items?: Array<{
+          id?: string;
+          status?: { embeddable?: boolean };
+          snippet?: {
+            title?: string;
+            channelId?: string;
+            channelTitle?: string;
+            publishedAt?: string;
+            thumbnails?: {
+              high?: { url?: string };
+              medium?: { url?: string };
+              default?: { url?: string };
+            };
+          };
+          contentDetails?: { duration?: string };
+        }>;
+      };
+
+      items = (videosJson.items ?? [])
+        .filter((it) => it.id && it.status?.embeddable !== false)
+        .slice(0, 8)
+        .map((it) => {
+          const vid = it.id!;
+          const title = decodeHtmlEntities(it.snippet?.title || 'Untitled Track');
+          const channel = decodeHtmlEntities(it.snippet?.channelTitle || 'YouTube Music');
+          const thumb =
+            it.snippet?.thumbnails?.high?.url ||
+            it.snippet?.thumbnails?.medium?.url ||
+            it.snippet?.thumbnails?.default?.url ||
+            `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+          return {
+            videoId: vid,
+            title,
+            artistName: cleanArtistName(channel),
+            channelTitle: channel,
+            channelId: it.snippet?.channelId,
+            thumbnailUrl: thumb,
+            durationSec: it.contentDetails?.duration
+              ? extractYouTubeDurationSec(it.contentDetails.duration)
+              : 180,
+            publishedAt: it.snippet?.publishedAt,
+            source: 'youtube_data_api_v3',
+          };
+        });
+    }
+
+    // Fallback to regional artist/music search if region chart is unsupported
+    if (items.length === 0) {
+      const fallbackSearch = await searchYouTubeDataApi(
+        params.seedQuery || `top ${name} popular music artists hits`,
+        8
+      );
+      if (fallbackSearch.items.length > 0) {
+        ytCountryCache.set(cacheKey, fallbackSearch);
+      }
+      return fallbackSearch;
+    }
+
+    const artists = await buildArtistCardsFromTracks(items, apiKey, name);
+    const payload: YouTubeSearchResponse = {
+      query: name,
+      items,
+      artists: artists.slice(0, 6),
+      suggestions: [],
+      source: 'youtube_data_api_v3',
+      apiKeyConfigured: true,
+      cached: false,
+    };
+    ytCountryCache.set(cacheKey, payload);
+    return payload;
+  } catch (err) {
+    return {
+      query: name,
+      items: [],
+      artists: [],
+      suggestions: [],
+      source: 'youtube_data_api_v3',
+      apiKeyConfigured: true,
+      cached: false,
+      error: err instanceof Error ? err.message : 'Failed to load country charts',
+    };
+  }
+}

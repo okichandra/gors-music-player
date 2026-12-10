@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUp, Database, Radio, Save } from 'lucide-react';
+import type { LyricSyncMode } from '../core/audioMath';
 import { gorsFetch } from '../lib/apiClient';
 import {
   BACKGROUND_STYLE_NAMES,
@@ -15,6 +16,7 @@ import {
   setLenisLerp,
   setLenisSmoothScroll,
   setLyricsMovingBlur,
+  setLyricsSyncMode,
   setPlayerStyle,
   setSwipeSeekGesture,
   setYoutubeAudioQuality,
@@ -42,6 +44,18 @@ interface LocalDbInfoResponse {
 export const SettingsView: React.FC = () => {
   const dispatch = useAppDispatch();
   const custom = useAppSelector((s) => s.customization);
+  const volume = useAppSelector((s) => s.player.volume);
+  const eqBandsDb = useAppSelector((s) => s.player.eqBandsDb);
+  const eqPreset = useAppSelector((s) => s.player.eqPreset);
+  const r128Enabled = useAppSelector((s) => s.player.r128Enabled);
+  const targetLufs = useAppSelector((s) => s.player.targetLufs);
+  const speed = useAppSelector((s) => s.player.speed);
+  const pitchSemitones = useAppSelector((s) => s.player.pitchSemitones);
+  const preservePitch = useAppSelector((s) => s.player.preservePitch);
+  const crossfadeSec = useAppSelector((s) => s.player.crossfadeSec);
+  const spatialWidth = useAppSelector((s) => s.player.spatialWidth);
+  const streamMode = useAppSelector((s) => s.player.streamMode);
+
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [ytStatus, setYtStatus] = useState<YouTubeStatusResponse | null>(null);
@@ -72,7 +86,24 @@ export const SettingsView: React.FC = () => {
     try {
       await gorsFetch('/api/preferences', {
         method: 'PUT',
-        body: JSON.stringify({ preferences: custom }),
+        body: JSON.stringify({
+          preferences: {
+            ...custom,
+            audioSettings: {
+              volume,
+              eqBandsDb,
+              eqPreset,
+              r128Enabled,
+              targetLufs,
+              speed,
+              pitchSemitones,
+              preservePitch,
+              crossfadeSec,
+              spatialWidth,
+              streamMode,
+            },
+          },
+        }),
       });
       setStatus('Settings saved.');
       window.setTimeout(() => setStatus(null), 2400);
@@ -169,6 +200,20 @@ export const SettingsView: React.FC = () => {
               checked={custom.lyricsMovingBlur}
               onChange={(e) => dispatch(setLyricsMovingBlur(e.target.checked))}
             />
+          </label>
+
+          <label className="flex items-center justify-between text-xs text-white/75">
+            <span>Lyrics sync mode</span>
+            <select
+              aria-label="Lyrics sync mode"
+              value={custom.lyricsSyncMode}
+              onChange={(e) => dispatch(setLyricsSyncMode(e.target.value as LyricSyncMode))}
+              className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-xs text-white"
+            >
+              <option value="auto" className="bg-[#121620]">Auto (Line for low tempo)</option>
+              <option value="line" className="bg-[#121620]">Line-by-Line</option>
+              <option value="char" className="bg-[#121620]">Character-by-Character</option>
+            </select>
           </label>
         </section>
 
