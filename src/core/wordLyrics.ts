@@ -186,10 +186,11 @@ export function parseWordSyncedTtml(ttml: string): ParsedWordLyricsResult {
         .map((w, idx) => (w.spaceAfter && idx < words.length - 1 ? `${w.text} ` : w.text))
         .join('')
         .trim();
+      const lastWordEnd = words[words.length - 1].endSec;
 
       lines.push({
         timeSec: words[0].startSec,
-        endSec: pEnd ?? words[words.length - 1].endSec,
+        endSec: pEnd !== null ? Math.min(pEnd, lastWordEnd) : lastWordEnd,
         text: lineText,
         words,
       });
@@ -299,9 +300,15 @@ export function parseYouLyPlusResponse(payload: unknown): ParsedWordLyricsResult
 
     if (!lineText) continue;
 
+    const lastWordEnd = words.length > 0 ? words[words.length - 1].endSec : undefined;
+    const resolvedEndSec =
+      lastWordEnd !== undefined && lineEndSec !== undefined
+        ? Math.min(lineEndSec, lastWordEnd)
+        : lastWordEnd ?? lineEndSec;
+
     lines.push({
       timeSec: words[0]?.startSec ?? lineStartSec,
-      ...(lineEndSec !== undefined ? { endSec: lineEndSec } : {}),
+      ...(resolvedEndSec !== undefined ? { endSec: resolvedEndSec } : {}),
       text: lineText,
       ...(words.length > 0 ? { words } : {}),
     });

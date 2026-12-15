@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Languages, Music2, Sparkles } from 'lucide-react';
 import {
-  computeLyricCharState,
-  computeLyricLineState,
   getLyricLineVisualParams,
+  LYRIC_UNLIT_BLUR_PX,
+  LYRIC_UNLIT_OPACITY,
+  resolveLyricSyncIndices,
   shouldUseLineByLineSync,
   type LyricLine,
 } from '../core/audioMath';
@@ -49,7 +50,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
   const [error, setError] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const scrollTargetRef = useRef<HTMLButtonElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const manualScrollUntilRef = useRef<number>(0);
 
@@ -84,7 +85,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
         if (!active) return;
         if (res.lines && res.lines.length > 0) {
           setLines(res.lines);
-          setWordSynced(Boolean(res.wordSynced));
+          setWordSynced(Boolean(res.wordSynced) && res.source !== 'lrclib');
           setSourceId(res.source || '');
           setSourceLabel(res.sourceLabel || '');
           return;
@@ -102,7 +103,9 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
         }));
         if (active) {
           setLines(fallback.lines ?? []);
-          setWordSynced(Boolean(fallback.wordSynced));
+          setWordSynced(
+            Boolean(fallback.wordSynced) && fallback.source !== 'lrclib'
+          );
           setSourceId(fallback.source || '');
           setSourceLabel(fallback.sourceLabel || '');
         }
@@ -126,24 +129,28 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
     currentTrack?.youtubeVideoId,
   ]);
 
-  const { activeIndex, lineProgress } = computeLyricLineState(
+  // Active singing line turns -1 during inter-line gaps so all rows go gray until next row starts
+  const { activeIndex, scrollTargetIndex } = resolveLyricSyncIndices(
     lines,
-    currentTimeSec,
-    currentTrack?.durationSec ?? 0
+    currentTimeSec
   );
 
-  // Automatic fallback strategy when only LRCLIB line-level data exists
-  const useLineByLineFallback = shouldUseLineByLineSync({
-    lines,
-    bpm: currentTrack?.bpm,
-    explicitMode: 'auto',
-  });
+  // Use row-only sync whenever source is LRCLIB or word-level timing is absent
+  const useRowOnlySync =
+    sourceId === 'lrclib' ||
+    !wordSynced ||
+    shouldUseLineByLineSync({
+      lines,
+      bpm: currentTrack?.bpm,
+      sourceId,
+      explicitMode: sourceId === 'lrclib' ? 'line' : 'auto',
+    });
 
   // Silky exponential-damped row centering inside the lyrics scroll container
   useEffect(() => {
     const container = scrollContainerRef.current;
-    const targetEl = activeLineRef.current;
-    if (activeIndex < 0 || !container || !targetEl) return;
+    const targetEl = scrollTargetRef.current;
+    if (scrollTargetIndex < 0 || !container || !targetEl) return;
     if (Date.now() < manualScrollUntilRef.current) return;
 
     if (scrollRafRef.current !== null) {
@@ -197,7 +204,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
         scrollRafRef.current = null;
       }
     };
-  }, [activeIndex, animationSpeed, lines.length]);
+  }, [scrollTargetIndex, animationSpeed, lines.length]);
 
   const handleManualScrollIntent = () => {
     manualScrollUntilRef.current = Date.now() + 2800;
@@ -321,7 +328,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
           onWheel={handleManualScrollIntent}
           onTouchStart={handleManualScrollIntent}
           data-testid="lyrics-moving-blur-list"
-          data-sync-mode={wordSynced ? 'word' : useLineByLineFallback ? 'line' : 'char'}
+          data-sync-mode={!useRowOnlySync && wordSynced ? 'word' : 'row'}
           data-lyrics-source={sourceId || 'none'}
           style={{
             maskImage:
@@ -335,24 +342,26 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
             const { isActive, opacity, blurPx } = getLyricLineVisualParams(
               index,
               activeIndex,
-              lyricsMovingBlur
+              lyricsMovingBlur,
+              scrollTargetIndex
             );
             const translated =
               targetLang !== 'original' ? line.translations?.[targetLang] : undefined;
-            const hasWordTiming = Boolean(line.words && line.words.length > 0);
+            const hasWordTiming =
+              sourceId !== 'lrclib' &&
+              wordSynced &&
+              Boolean(line.words && line.words.length > 0);
             const wordGroups =
-              isActive && !line.isInstrumental && hasWordTiming
+              isActive && !line.isInstrumental && hasWordTiming && !useRowOnlySync
                 ? groupWordTokensForDisplay(line.words!)
                 : [];
-            const fallbackCharState =
-              isActive && !line.isInstrumental && !hasWordTiming && !useLineByLineFallback
-                ? computeLyricCharState(line.text, lineProgress)
-                : { wordGroups: [], activeCharIndex: -1 };
+
+            const isScrollTarget = index === scrollTargetIndex;
 
             return (
               <button
                 key={`${line.timeSec}-${index}`}
-                ref={isActive ? activeLineRef : undefined}
+                ref={isScrollTarget ? scrollTargetRef : undefined}
                 type="button"
                 onClick={() => {
                   manualScrollUntilRef.current = 0;
@@ -360,6 +369,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                 }}
                 aria-label={line.isInstrumental ? 'Instrumental break' : line.text}
                 data-lyric-active={isActive ? 'true' : 'false'}
+                data-lyric-scroll-target={isScrollTarget ? 'true' : 'false'}
                 data-lyric-instrumental={line.isInstrumental ? 'true' : 'false'}
                 data-blur-px={blurPx}
                 style={{
@@ -390,7 +400,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                         />
                       ))}
                     </div>
-                  ) : isActive && hasWordTiming ? (
+                  ) : isActive && hasWordTiming && !useRowOnlySync ? (
                     <p
                       data-testid="active-lyric-line"
                       className={LYRIC_LINE_TYPOGRAPHY}
@@ -434,9 +444,11 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                                         filter: 'blur(0px)',
                                       }
                                     : {
-                                        color: 'rgba(255, 255, 255, 0.38)',
-                                        opacity: 0.5,
-                                        filter: lyricsMovingBlur ? 'blur(2px)' : 'blur(0px)',
+                                        color: 'rgba(255, 255, 255, 0.55)',
+                                        opacity: LYRIC_UNLIT_OPACITY,
+                                        filter: lyricsMovingBlur
+                                          ? `blur(${LYRIC_UNLIT_BLUR_PX}px)`
+                                          : 'blur(0px)',
                                       }
                                 }
                                 data-lit={isLit ? 'true' : 'false'}
@@ -448,46 +460,12 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                         </span>
                       ))}
                     </p>
-                  ) : isActive && useLineByLineFallback ? (
+                  ) : isActive ? (
                     <p
                       data-testid="active-lyric-line"
                       className={`${LYRIC_LINE_TYPOGRAPHY} text-white transition-colors duration-500`}
                     >
                       {line.text}
-                    </p>
-                  ) : isActive ? (
-                    <p
-                      data-testid="active-lyric-line"
-                      className={LYRIC_LINE_TYPOGRAPHY}
-                    >
-                      {fallbackCharState.wordGroups.map((group, wordIdx) => (
-                        <span
-                          key={`${index}-w-${wordIdx}`}
-                          className="inline-block whitespace-nowrap mr-[0.28em]"
-                        >
-                          {group.chars.map((char, charOffset) => {
-                            const globalCharIdx = group.startCharIndex + charOffset;
-                            const isLit = globalCharIdx <= fallbackCharState.activeCharIndex;
-                            return (
-                              <span
-                                key={`${index}-c-${globalCharIdx}`}
-                                data-lyric-char-lit={isLit ? 'true' : 'false'}
-                                className="inline-block transition-[filter,opacity,color] duration-200 ease-out"
-                                style={{
-                                  color: isLit ? '#FFFFFF' : 'rgba(255, 255, 255, 0.38)',
-                                  opacity: isLit ? 1 : 0.45,
-                                  filter:
-                                    !isLit && lyricsMovingBlur
-                                      ? 'blur(2.2px)'
-                                      : 'blur(0px)',
-                                }}
-                              >
-                                {char}
-                              </span>
-                            );
-                          })}
-                        </span>
-                      ))}
                     </p>
                   ) : (
                     <p className={`${LYRIC_LINE_TYPOGRAPHY} text-white/55 transition-colors duration-500`}>
@@ -522,7 +500,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ currentTrack, onSeek }) 
                 </a>
               ) : (
                 <span>
-                  {wordSynced ? 'Word-synced' : 'Synced'} via {sourceLabel}
+                  {wordSynced && sourceId !== 'lrclib' ? 'Word-synced' : 'Row-synced'} via {sourceLabel}
                 </span>
               )}
             </div>

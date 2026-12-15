@@ -125,6 +125,100 @@ export function findActiveLyricIndex(lines: LyricLine[], currentTimeSec: number)
   return result;
 }
 
+function getLyricLineExplicitEndSec(line: LyricLine): number | undefined {
+  const lastWordEnd =
+    line.words && line.words.length > 0
+      ? line.words[line.words.length - 1].endSec
+      : undefined;
+
+  const explicitEnd =
+    lastWordEnd !== undefined && line.endSec !== undefined
+      ? Math.min(line.endSec, lastWordEnd)
+      : lastWordEnd ?? line.endSec;
+
+  return explicitEnd !== undefined && Number.isFinite(explicitEnd)
+    ? explicitEnd
+    : undefined;
+}
+
+/**
+ * Resolves the UI focus line index for lyrics display & scrolling.
+ * Once a timed line's explicit end timestamp (`endSec` or last word's `endSec`) passes,
+ * focus immediately advances to the next line so row scrolling does not wait for the next vocal start.
+ */
+export function findFocusedLyricIndex(
+  lines: LyricLine[],
+  currentTimeSec: number,
+  rowLeadSec: number = 0.35
+): number {
+  const baseIndex = findActiveLyricIndex(lines, currentTimeSec);
+  if (baseIndex < 0 || baseIndex >= lines.length - 1) {
+    return baseIndex;
+  }
+
+  const currentLine = lines[baseIndex];
+  const nextLine = lines[baseIndex + 1];
+  const explicitEnd = getLyricLineExplicitEndSec(currentLine);
+
+  if (explicitEnd !== undefined) {
+    if (explicitEnd < nextLine.timeSec && currentTimeSec >= explicitEnd) {
+      return baseIndex + 1;
+    }
+    return baseIndex;
+  }
+
+  if (currentLine.isInstrumental) {
+    const gap = nextLine.timeSec - currentLine.timeSec;
+    const lead = Math.min(rowLeadSec, gap * 0.25);
+    if (gap > 0.6 && currentTimeSec >= nextLine.timeSec - lead) {
+      return baseIndex + 1;
+    }
+    return baseIndex;
+  }
+
+  // Row-only sources (e.g., LRCLIB without endSec): gently anticipate the next row just before entry
+  const span = nextLine.timeSec - currentLine.timeSec;
+  if (span >= 1.2 && currentTimeSec >= nextLine.timeSec - rowLeadSec) {
+    return baseIndex + 1;
+  }
+
+  return baseIndex;
+}
+
+/**
+ * Resolves both the actively sung line (`activeIndex`) and scroll focus (`scrollTargetIndex`).
+ * When a line has finished and the view moves to the next row before its vocal entry,
+ * `activeIndex` becomes -1 so previous and upcoming rows both render gray until singing resumes.
+ */
+export function resolveLyricSyncIndices(
+  lines: LyricLine[],
+  currentTimeSec: number,
+  rowLeadSec: number = 0.35
+): {
+  activeIndex: number;
+  scrollTargetIndex: number;
+} {
+  const baseIndex = findActiveLyricIndex(lines, currentTimeSec);
+  const scrollTargetIndex = findFocusedLyricIndex(lines, currentTimeSec, rowLeadSec);
+
+  if (baseIndex < 0) {
+    return { activeIndex: -1, scrollTargetIndex };
+  }
+
+  if (scrollTargetIndex !== baseIndex) {
+    return { activeIndex: -1, scrollTargetIndex };
+  }
+
+  if (baseIndex === lines.length - 1) {
+    const explicitEnd = getLyricLineExplicitEndSec(lines[baseIndex]);
+    if (explicitEnd !== undefined && currentTimeSec >= explicitEnd) {
+      return { activeIndex: -1, scrollTargetIndex };
+    }
+  }
+
+  return { activeIndex: baseIndex, scrollTargetIndex };
+}
+
 export function formatTimecode(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(safe / 60);
@@ -161,13 +255,17 @@ export function computeLyricLineState(
   };
 }
 
+export const LYRIC_UNLIT_BLUR_PX = 1.2;
+export const LYRIC_UNLIT_OPACITY = 0.56;
+
 /**
- * Computes moving-blur and fade parameters per lyric line based on distance from active line.
+ * Computes moving-blur and fade parameters per lyric line based on distance from active or focused line.
  */
 export function getLyricLineVisualParams(
   index: number,
   activeIndex: number,
-  blurEnabled: boolean = true
+  blurEnabled: boolean = true,
+  focusIndex?: number
 ): {
   isActive: boolean;
   distance: number;
@@ -175,12 +273,22 @@ export function getLyricLineVisualParams(
   blurPx: number;
 } {
   if (activeIndex < 0) {
-    const distance = index;
+    const anchor = focusIndex !== undefined && focusIndex >= 0 ? focusIndex : 0;
+    const distance = Math.abs(index - anchor);
+    const opacity =
+      distance <= 1 ? LYRIC_UNLIT_OPACITY : distance === 2 ? 0.38 : 0.26;
+    const blurPx = blurEnabled
+      ? distance <= 1
+        ? LYRIC_UNLIT_BLUR_PX
+        : distance === 2
+        ? 1.7
+        : 2.4
+      : 0;
     return {
       isActive: false,
       distance,
-      opacity: clamp(0.65 - distance * 0.1, 0.2, 0.65),
-      blurPx: blurEnabled ? Number(clamp(distance * 0.7, 0, 2.8).toFixed(2)) : 0,
+      opacity,
+      blurPx,
     };
   }
 
@@ -194,10 +302,10 @@ export function getLyricLineVisualParams(
     };
   }
 
-  const opacity = distance === 1 ? 0.56 : distance === 2 ? 0.38 : 0.26;
+  const opacity = distance === 1 ? LYRIC_UNLIT_OPACITY : distance === 2 ? 0.38 : 0.26;
   const blurPx = blurEnabled
     ? distance === 1
-      ? 0.9
+      ? LYRIC_UNLIT_BLUR_PX
       : distance === 2
       ? 1.7
       : 2.4
@@ -293,7 +401,9 @@ export function shouldUseLineByLineSync(params: {
   lines: LyricLine[];
   bpm?: number;
   explicitMode?: LyricSyncMode;
+  sourceId?: string;
 }): boolean {
+  if (params.sourceId === 'lrclib') return true;
   if (params.explicitMode === 'line') return true;
   if (params.explicitMode === 'char') return false;
 

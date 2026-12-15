@@ -10,11 +10,15 @@ import {
   equalPowerCrossfadeGains,
   computePlaybackPitchRate,
   findActiveLyricIndex,
+  findFocusedLyricIndex,
   formatTimecode,
   computeLyricCharState,
   computeLyricLineState,
   computeLyricWordState,
   getLyricLineVisualParams,
+  LYRIC_UNLIT_BLUR_PX,
+  LYRIC_UNLIT_OPACITY,
+  resolveLyricSyncIndices,
   shouldUseLineByLineSync,
 } from './audioMath';
 import {
@@ -532,3 +536,105 @@ test('Cover palette extractor selects vibrant non-brown artwork hue with WCAG co
   assert.equal(getContrastForegroundHex('#FFFFFF'), '#080A0F');
   assert.equal(getContrastForegroundHex('#1A2B5E'), '#FFFFFF');
 });
+
+test('findFocusedLyricIndex advances immediately when a line ends and LRCLIB forces row sync', () => {
+  const timedLines = [
+    {
+      timeSec: 27.395,
+      endSec: 28.96,
+      text: 'I been tryna call',
+      words: [
+        { text: 'I', startSec: 27.395, endSec: 27.549, spaceAfter: true },
+        { text: 'call', startSec: 28.077, endSec: 28.96, spaceAfter: false },
+      ],
+    },
+    {
+      timeSec: 30.189,
+      endSec: 32.529,
+      text: "I've been on my own",
+      words: [
+        { text: "I've", startSec: 30.189, endSec: 30.5, spaceAfter: true },
+      ],
+    },
+  ];
+
+  // While line 0 is still being sung
+  assert.equal(findFocusedLyricIndex(timedLines, 28.2), 0);
+  // Immediately after line 0 ends (28.96), focus moves to line 1 even before 30.189
+  assert.equal(findFocusedLyricIndex(timedLines, 29.1), 1);
+  // Words in line 1 remain upcoming until line 1 starts
+  assert.equal(computeWordTokenProgress(timedLines[1].words![0], 29.1).status, 'upcoming');
+
+  // LRCLIB fast songs must still use row-only sync (never sub-word/char)
+  assert.equal(
+    shouldUseLineByLineSync({
+      lines: [
+        { timeSec: 10, text: 'Fast line one' },
+        { timeSec: 12, text: 'Fast line two' },
+      ],
+      bpm: 145,
+      sourceId: 'lrclib',
+      explicitMode: 'auto',
+    }),
+    true
+  );
+});
+
+test('resolveLyricSyncIndices turns all lines gray during inter-line waiting gaps while keeping focus on upcoming row', () => {
+  const timedLines = [
+    {
+      timeSec: 27.395,
+      endSec: 28.96,
+      text: 'I been tryna call',
+      words: [
+        { text: 'I', startSec: 27.395, endSec: 27.549, spaceAfter: true },
+        { text: 'call', startSec: 28.077, endSec: 28.96, spaceAfter: false },
+      ],
+    },
+    {
+      timeSec: 30.189,
+      endSec: 32.529,
+      text: "I've been on my own",
+      words: [
+        { text: "I've", startSec: 30.189, endSec: 30.5, spaceAfter: true },
+      ],
+    },
+  ];
+
+  // While line 0 is actively sung
+  assert.deepEqual(resolveLyricSyncIndices(timedLines, 28.2), {
+    activeIndex: 0,
+    scrollTargetIndex: 0,
+  });
+
+  // Waiting gap after line 0 ended (28.96s) and before line 1 starts (30.189s):
+  // scroll moves to line 1, and activeIndex becomes -1 so line 0 turns gray too
+  const gapState = resolveLyricSyncIndices(timedLines, 29.3);
+  assert.deepEqual(gapState, { activeIndex: -1, scrollTargetIndex: 1 });
+
+  const prevLineVisual = getLyricLineVisualParams(0, gapState.activeIndex, true, gapState.scrollTargetIndex);
+  const nextLineVisual = getLyricLineVisualParams(1, gapState.activeIndex, true, gapState.scrollTargetIndex);
+  const activeNeighborVisual = getLyricLineVisualParams(1, 0, true);
+  const nextLineUnblurred = getLyricLineVisualParams(1, gapState.activeIndex, false, gapState.scrollTargetIndex);
+  assert.equal(prevLineVisual.isActive, false);
+  assert.equal(nextLineVisual.isActive, false);
+  assert.equal(nextLineVisual.blurPx, LYRIC_UNLIT_BLUR_PX);
+  assert.equal(prevLineVisual.blurPx, LYRIC_UNLIT_BLUR_PX);
+  assert.equal(activeNeighborVisual.blurPx, LYRIC_UNLIT_BLUR_PX);
+  assert.equal(nextLineVisual.opacity, LYRIC_UNLIT_OPACITY);
+  assert.equal(nextLineUnblurred.blurPx, 0);
+
+  // When line 1 starts singing
+  assert.deepEqual(resolveLyricSyncIndices(timedLines, 30.3), {
+    activeIndex: 1,
+    scrollTargetIndex: 1,
+  });
+
+  // After the very last line ends
+  assert.deepEqual(resolveLyricSyncIndices(timedLines, 33.0), {
+    activeIndex: -1,
+    scrollTargetIndex: 1,
+  });
+});
+
+
